@@ -203,8 +203,23 @@ function Assert-JvmTestEvidence {
         foreach ($rawToken in ($RequestedTestSelector -split ',')) {
             $token = $rawToken.Trim()
             if ([string]::IsNullOrWhiteSpace($token)) { continue }
-            # 排除式或通配符/组合选择器交由总执行数与预期清单把关，精确选择器必须命中实际执行用例。
-            if ($token.StartsWith('!') -or $token -match '[\*\?\+%]') { continue }
+            # 排除式或通配符/组合选择器交由总执行数与预期清单把关；支持 Class#m1+m2 多方法逐项精确校验。
+            if ($token.StartsWith('!') -or $token -match '[\*\?%]') { continue }
+            if ($token.Contains('#') -and $token.Contains('+')) {
+                $parts = $token -split '#', 2
+                $classPart = $parts[0].Trim()
+                $methodSpec = $parts[1].Trim()
+                foreach ($methodToken in ($methodSpec -split '\+')) {
+                    $m = $methodToken.Trim()
+                    if ([string]::IsNullOrWhiteSpace($m) -or $m -match '[\*\?%]') { continue }
+                    $expanded = "$classPart#$m"
+                    if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $expanded)) {
+                        throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$expanded' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
+                    }
+                }
+                continue
+            }
+            if ($token.Contains('+')) { continue }
             if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $token)) {
                 throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
             }

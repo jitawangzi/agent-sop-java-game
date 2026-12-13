@@ -251,76 +251,38 @@ foreach ($mf in $markdownFiles) {
     }
 }
 
-# 4. 幂等生成 project-policy.json（严格满足 project-policy.schema.json）
-$vcsDeliveryPolicy = if ($CollaborationMode -eq 'Solo') {
-    [ordered]@{
+# 4. 幂等生成 project-policy.json（基于 templates/ai-workspace/context/project-policy.json 单一真源，严格满足 project-policy.schema.json）
+$policyTemplateRaw = Render-TemplateContent -TemplateFileName 'project-policy.json' -Tokens $tokens
+$policyDoc = $policyTemplateRaw | ConvertFrom-Json -AsHashtable
+if ($CollaborationMode -eq 'Solo') {
+    $policyDoc['vcsDeliveryPolicy'] = [ordered]@{
         collaborationMode = 'solo-unreviewed'
         hostCode          = 'auto-push'
         aiWorkspace       = 'shared-repo'
         aiSpecs           = 'shared-repo'
     }
-} else {
-    [ordered]@{
-        collaborationMode = 'team-reviewed'
-        hostCode          = 'manual'
-        aiWorkspace       = 'auto-push'
-        aiSpecs           = 'auto-push'
-    }
-}
-$policyDoc = [ordered]@{
-    schemaVersion                = '1.0'
-    additionalProductionPatterns = @()
-    vcsDeliveryPolicy            = $vcsDeliveryPolicy
 }
 $policyPath = Join-Path $contextDir 'project-policy.json'
 if (Write-Utf8LfFile -Path $policyPath -Content ($policyDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
     $createdFiles.Add('.ai-workspace/context/project-policy.json')
 }
 
-# 5. 幂等生成 verification-commands.json（指向 ./.ai-stack/scripts/run-jvm-tests.ps1，严格满足 verification-commands.schema.json）
-$compileCmdLine = if ($meta.BuildTool -eq 'Gradle') {
-    if ($meta.UsesGradleWrapper) {
+# 5. 幂等生成 verification-commands.json（基于 templates/ai-workspace/context/verification-commands.json 单一真源，按构建工具适配）
+$vcTemplateRaw = Render-TemplateContent -TemplateFileName 'verification-commands.json' -Tokens $tokens
+$verificationCommandsDoc = $vcTemplateRaw | ConvertFrom-Json -AsHashtable
+if ($meta.BuildTool -eq 'Gradle') {
+    $compileCmdLine = if ($meta.UsesGradleWrapper) {
         "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g compileJava; exit `$LASTEXITCODE"
     } else {
         "`$ErrorActionPreference='Stop'; & gradle compileJava; exit `$LASTEXITCODE"
     }
-} else {
-    "`$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' compile; exit `$LASTEXITCODE"
-}
-
-$compileTestsCmdLine = if ($meta.BuildTool -eq 'Gradle') {
-    if ($meta.UsesGradleWrapper) {
+    $compileTestsCmdLine = if ($meta.UsesGradleWrapper) {
         "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g testClasses; exit `$LASTEXITCODE"
     } else {
         "`$ErrorActionPreference='Stop'; & gradle testClasses; exit `$LASTEXITCODE"
     }
-} else {
-    "`$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
-}
-
-$verificationCommandsDoc = [ordered]@{
-    schemaVersion = '1.0'
-    commands      = [ordered]@{
-        compile = [ordered]@{
-            kind           = 'compile'
-            executable     = 'pwsh'
-            arguments      = @('-NoProfile', '-Command', $compileCmdLine)
-            timeoutSeconds = 1800
-        }
-        'compile-tests' = [ordered]@{
-            kind           = 'compile'
-            executable     = 'pwsh'
-            arguments      = @('-NoProfile', '-Command', $compileTestsCmdLine)
-            timeoutSeconds = 1800
-        }
-        'jvm-tests' = [ordered]@{
-            kind           = 'test'
-            batch          = 'jvm-tests'
-            executable     = 'pwsh'
-            arguments      = @('-NoProfile', '-File', './.ai-stack/scripts/run-jvm-tests.ps1')
-            timeoutSeconds = 1800
-        }
-    }
+    $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
+    $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
 }
 $vcPath = Join-Path $contextDir 'verification-commands.json'
 if (Write-Utf8LfFile -Path $vcPath -Content ($verificationCommandsDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {

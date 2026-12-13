@@ -252,8 +252,15 @@ if ($null -ne $hostJdk.Major) {
         Add-StackCheck -Name 'JDK Version Match' -Pass $false "Cannot verify target JDK $($hostJdk.Major) ($($hostJdk.Source)) because javac is unavailable"
     } elseif ($javacMajor -eq $hostJdk.Major) {
         Add-StackCheck -Name 'JDK Version Match' -Pass $true "target=JDK $($hostJdk.Major) ($($hostJdk.Source)) matches javac=JDK $javacMajor"
+    } elseif ($javacMajor -lt $hostJdk.Major) {
+        Add-StackCheck -Name 'JDK Version Match' -Pass $false "JDK_VERSION_MISMATCH: project requires JDK $($hostJdk.Major) ($($hostJdk.Source)), active javac is older JDK $javacMajor"
     } else {
-        Add-StackCheck -Name 'JDK Version Match' -Pass $false "JDK_VERSION_MISMATCH: project requires JDK $($hostJdk.Major) ($($hostJdk.Source)), active javac is JDK $javacMajor"
+        $supportsDownlevel = $hostJdk.Source -match '(?i)(?:release|JavaLanguageVersion|jvmToolchain)'
+        if ($supportsDownlevel) {
+            Add-StackCheck -Name 'JDK Version Match' -Pass $true "active javac=JDK $javacMajor supports target=JDK $($hostJdk.Major) via $($hostJdk.Source)"
+        } else {
+            Add-StackCheck -Name 'JDK Version Match' -Pass $true "WARN: active javac=JDK $javacMajor is newer than legacy target=JDK $($hostJdk.Major) ($($hostJdk.Source)); prefer --release or toolchain to avoid newer stdlib API leaks"
+        }
     }
 } else {
     $note = if ($hostJdk.BuildTool -eq 'None') {
@@ -266,18 +273,35 @@ if ($null -ne $hostJdk.Major) {
 
 # --- 3. 构建工具可用性（Maven / Gradle） ---
 if ($hostJdk.BuildTool -eq 'Maven') {
-    $mvnCmd = Get-Command 'mvn' -ErrorAction SilentlyContinue
-    if ($null -eq $mvnCmd) {
-        Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false 'MAVEN_UNAVAILABLE: mvn command not found on PATH'
+    $mvnwNames = if ([System.OperatingSystem]::IsWindows()) { @('mvnw.cmd', 'mvnw.bat', 'mvnw') } else { @('mvnw', 'mvnw.cmd') }
+    $mvnExec = $null
+    $mvnOrigin = ''
+    foreach ($mn in $mvnwNames) {
+        $cand = Join-Path $ws $mn
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            $mvnExec = $cand
+            $mvnOrigin = $mn
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mvnExec)) {
+        $mvnCmd = Get-Command 'mvn' -ErrorAction SilentlyContinue
+        if ($null -ne $mvnCmd) {
+            $mvnExec = $mvnCmd.Source
+            $mvnOrigin = 'mvn'
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mvnExec)) {
+        Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false 'MAVEN_UNAVAILABLE: neither mvnw/mvnw.cmd nor mvn found on PATH'
     } else {
         try {
-            $mvnOut = (& $mvnCmd.Source -version 2>&1) | Out-String
+            $mvnOut = (& $mvnExec -version 2>&1) | Out-String
             $mvnCode = $LASTEXITCODE
             if ($mvnCode -eq 0) {
                 $firstMvn = (($mvnOut -replace "`r`n", "`n") -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
-                Add-StackCheck -Name 'Build Tool (Maven)' -Pass $true $firstMvn
+                Add-StackCheck -Name 'Build Tool (Maven)' -Pass $true "$mvnOrigin ($firstMvn)"
             } else {
-                Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false "MAVEN_EXEC_FAILED: mvn -version exited with $mvnCode"
+                Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false "MAVEN_EXEC_FAILED: $mvnOrigin -version exited with $mvnCode"
             }
         } catch {
             Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false "MAVEN_EXEC_ERROR: $($_.Exception.Message)"

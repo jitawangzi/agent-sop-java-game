@@ -91,10 +91,11 @@ function Invoke-PwshScript {
 }
 
 function Find-L1SopRoot {
-    $candidates = @(
-        (Join-Path (Split-Path -Parent $repoRoot) 'agent-sop'),
-        'D:\work-all\agent-sop'
-    )
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:AI_SOP_L1_ROOT)) {
+        $candidates.Add($env:AI_SOP_L1_ROOT)
+    }
+    $candidates.Add((Join-Path (Split-Path -Parent $repoRoot) 'agent-sop'))
     foreach ($c in $candidates) {
         if (Test-Path -LiteralPath (Join-Path $c 'schemas/project-policy.schema.json') -PathType Leaf) {
             return [System.IO.Path]::GetFullPath($c)
@@ -223,6 +224,24 @@ try {
         try { [void][regex]::new($c.pattern) } catch { $regexErrors.Add("custom:$($c.trigger)") }
     }
     Assert-True ($regexErrors.Count -eq 0) 'All regex patterns in stack-policy.json compile cleanly' ($regexErrors -join '; ')
+
+    $cfgTableRule = @($stackPolicyObj.riskPatterns.custom | Where-Object { $_.trigger -eq 'GAME_CONFIG_TABLE_CHANGE' })[0]
+    $falsePositiveSamples = @('+ private RestTemplate restTemplate;', '+ private JdbcTemplate jdbcTemplate;', '+ private RedisTemplate<String, String> redisTemplate;', '+ SecurityConfig cfg = getSecurityConfig();')
+    $cfgFpHit = $false
+    foreach ($sample in $falsePositiveSamples) {
+        if ([regex]::IsMatch($sample, $cfgTableRule.pattern)) { $cfgFpHit = $true }
+    }
+    Assert-True (-not $cfgFpHit) 'GAME_CONFIG_TABLE_CHANGE does not falsely match RestTemplate/JdbcTemplate/RedisTemplate/SecurityConfig'
+    Assert-True ([regex]::IsMatch('+++ b/game/gamedata/shop_table.csv', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE matches game config table file diff'
+    Assert-True ([regex]::IsMatch('+ ShopConfigManager.reload();', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE matches explicit game config manager'
+
+    $typeExtPatterns = @($stackPolicyObj.riskPatterns.typeExtension)
+    $trivialSwitchHit = $false
+    foreach ($tp in $typeExtPatterns) {
+        if ([regex]::IsMatch('+ switch (dayIndex) { case MONDAY: break; }', $tp)) { $trivialSwitchHit = $true }
+    }
+    Assert-True (-not $trivialSwitchHit) 'typeExtension does not falsely match ordinary switch/case'
+    Assert-True ([regex]::IsMatch('+ switch (rewardType) {', $typeExtPatterns[0])) 'typeExtension matches business type dispatch switch'
 
     if ($null -ne $l1SopRoot) {
         $policySchema = Join-Path $l1SopRoot 'schemas/project-policy.schema.json'
@@ -373,11 +392,44 @@ exit 0
     Assert-True ($rSingle.ExitCode -eq 0 -and $rSingle.Output -match 'JVM_TESTS_PASS: tool=maven executed=1') 'run-jvm-tests passes on single-module Maven' $rSingle.Output
     $singleArgsLog = [System.IO.File]::ReadAllText((Join-Path $singleMavenDir 'mvn-args.log'))
     Assert-True ($singleArgsLog -match '-DskipTests=false' -and $singleArgsLog -match '-Dmaven\.test\.skip=false') 'run-jvm-tests forces -DskipTests=false and -Dmaven.test.skip=false' $singleArgsLog
-    Assert-True ($singleArgsLog -match 'org\.apache\.maven\.plugins:maven-surefire-plugin:3\.5\.2:test') 'run-jvm-tests defaults to Surefire 3.5.2' $singleArgsLog
+    Assert-True ($singleArgsLog -match 'org\.apache\.maven\.plugins:maven-surefire-plugin:3\.5\.2:test') 'run-jvm-tests falls back to Surefire 3.5.2 when POM omits surefire plugin' $singleArgsLog
 
     $rSurefireOverride = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper, '-SurefireVersion', '3.5.3')
     $overrideArgsLog = [System.IO.File]::ReadAllText((Join-Path $singleMavenDir 'mvn-args.log'))
     Assert-True ($rSurefireOverride.ExitCode -eq 0 -and $overrideArgsLog -match 'maven-surefire-plugin:3\.5\.3:test') 'run-jvm-tests supports -SurefireVersion override' $overrideArgsLog
+
+    # 4a-2. 宿主 POM 已显式锁定 maven-surefire-plugin 时默认继承 surefire:test，且支持自动探测 mvnw
+    $pomManagedMavenDir = Join-Path $tempRoot 'maven-pom-managed'
+    [System.IO.Directory]::CreateDirectory($pomManagedMavenDir) | Out-Null
+    $pomManagedXml = @'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId>
+  <artifactId>managed-surefire-game</artifactId>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+'@
+    [System.IO.File]::WriteAllBytes((Join-Path $pomManagedMavenDir 'pom.xml'), $utf8NoBom.GetBytes($pomManagedXml))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $pomManagedMavenDir 'mvnw.cmd'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockMvnScript`" %*`r`n")
+    } else {
+        $mw = Join-Path $pomManagedMavenDir 'mvnw'
+        [System.IO.File]::WriteAllBytes($mw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockMvnScript`" `"`$@`"`n"))
+        & chmod +x $mw
+    }
+    $rPomManaged = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $pomManagedMavenDir)
+    $pomManagedArgsLog = [System.IO.File]::ReadAllText((Join-Path $pomManagedMavenDir 'mvn-args.log'))
+    Assert-True ($rPomManaged.ExitCode -eq 0 -and $rPomManaged.Output -match 'surefire=pom-managed') 'run-jvm-tests auto-detects mvnw and inherits POM-managed surefire:test' $rPomManaged.Output
+    Assert-True ($pomManagedArgsLog -match '(?m)^surefire:test$' -and $pomManagedArgsLog -notmatch '3\.5\.2') 'POM-managed Maven invokes surefire:test without hardcoding 3.5.2' $pomManagedArgsLog
 
     $rStale = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper, '-ExtraArgs', '-DmockMode=stale')
     Assert-True ($rStale.ExitCode -ne 0 -and $rStale.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests fails on stale unrefreshed XML report' $rStale.Output
@@ -456,7 +508,7 @@ if ($joined -match 'NonExistentTest') {
 }
 $resDir = Join-Path (Get-Location).Path 'game/build/test-results/test'
 [System.IO.Directory]::CreateDirectory($resDir) | Out-Null
-$xml = '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="org.example.GameGradleTest" name="verifyFlow()"/></testsuite>'
+$xml = '<testsuite tests="2" skipped="0" failures="0" errors="0"><testcase classname="org.example.GameGradleTest" name="verifyFlow()"/><testcase classname="org.example.GameGradleTest" name="verifyEdge()"/></testsuite>'
 [System.IO.File]::WriteAllText((Join-Path $resDir 'TEST-org.example.GameGradleTest.xml'), $xml)
 Write-Output 'BUILD SUCCESSFUL'
 exit 0
@@ -473,54 +525,101 @@ exit 0
 
     $rGradle = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'org.example.GameGradleTest#verifyFlow')
     $gradleArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradleDir 'gradle-args.log'))
-    Assert-True ($rGradle.ExitCode -eq 0 -and $rGradle.Output -match 'JVM_TESTS_PASS: tool=gradle executed=1') 'run-jvm-tests passes on Gradle wrapper with subproject' $rGradle.Output
+    Assert-True ($rGradle.ExitCode -eq 0 -and $rGradle.Output -match 'JVM_TESTS_PASS: tool=gradle executed=2') 'run-jvm-tests passes on Gradle wrapper with subproject' $rGradle.Output
     Assert-True ($gradleArgsLog -match ':game:test' -and $gradleArgsLog -match '--rerun-tasks' -and $gradleArgsLog -match '--tests' -and $gradleArgsLog -match 'org\.example\.GameGradleTest\.verifyFlow') 'run-jvm-tests passes --rerun-tasks and normalized --tests to Gradle' $gradleArgsLog
+
+    $rGradleMultiMethod = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'org.example.GameGradleTest#verifyFlow+verifyEdge')
+    $gradleMultiArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradleDir 'gradle-args.log'))
+    Assert-True ($rGradleMultiMethod.ExitCode -eq 0 -and $gradleMultiArgsLog -match 'org\.example\.GameGradleTest\.verifyFlow' -and $gradleMultiArgsLog -match 'org\.example\.GameGradleTest\.verifyEdge') 'run-jvm-tests expands Class#m1+m2 into multiple Gradle --tests filters' $gradleMultiArgsLog
+
+    $rGradleMultiTypo = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'org.example.GameGradleTest#verifyFlow+missingMethod')
+    Assert-True ($rGradleMultiTypo.ExitCode -ne 0 -and $rGradleMultiTypo.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests rejects missing method inside Class#m1+m2 multi-method selector' $rGradleMultiTypo.Output
 
     $rGradleTypo = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'NonExistentTest')
     Assert-True ($rGradleTypo.ExitCode -ne 0 -and $rGradleTypo.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests fails on Gradle typo -Test NonExistentTest' $rGradleTypo.Output
 
     # =========================================================================
-    # 5. doctor-stack.ps1 JDK 匹配/不匹配与 Maven/Gradle 探测行为
+    # 5. doctor-stack.ps1 JDK 匹配/向下编译/不匹配与 mvnw/gradlew 探测行为（不强依赖宿主机 PATH 上的 javac）
     # =========================================================================
-    $javacOut = (& javac -version 2>&1) | Out-String
-    $localJdkMajor = if ($javacOut -match 'javac\s+1\.(\d+)') { [int]$Matches[1] } elseif ($javacOut -match 'javac\s+(\d+)') { [int]$Matches[1] } else { 21 }
-    $mismatchJdkMajor = if ($localJdkMajor -eq 17) { 21 } else { 17 }
+    $mockJavaHome = Join-Path $tempRoot 'mock-jdk-21'
+    $mockJdkBin = Join-Path $mockJavaHome 'bin'
+    [System.IO.Directory]::CreateDirectory($mockJdkBin) | Out-Null
+    $mockJavaPs = Join-Path $mockJavaHome 'mock-java.ps1'
+    $mockJavacPs = Join-Path $mockJavaHome 'mock-javac.ps1'
+    [System.IO.File]::WriteAllBytes($mockJavaPs, $utf8NoBom.GetBytes("Write-Output 'openjdk version `"21.0.5`"'`nexit 0`n"))
+    [System.IO.File]::WriteAllBytes($mockJavacPs, $utf8NoBom.GetBytes("Write-Output 'javac 21.0.5'`nexit 0`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $mockJdkBin 'java.cmd'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockJavaPs`" %*`r`n")
+        [System.IO.File]::WriteAllText((Join-Path $mockJdkBin 'javac.cmd'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockJavacPs`" %*`r`n")
+    } else {
+        $jSh = Join-Path $mockJdkBin 'java'
+        $jcSh = Join-Path $mockJdkBin 'javac'
+        [System.IO.File]::WriteAllBytes($jSh, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockJavaPs`" `"`$@`"`n"))
+        [System.IO.File]::WriteAllBytes($jcSh, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockJavacPs`" `"`$@`"`n"))
+        & chmod +x $jSh $jcSh
+    }
+    $mockJdkEnv = @{ JAVA_HOME = $mockJavaHome }
+
+    $mockMvnVerPs = Join-Path $tempRoot 'mock-mvn-version.ps1'
+    [System.IO.File]::WriteAllBytes($mockMvnVerPs, $utf8NoBom.GetBytes("Write-Output 'Apache Maven 3.9.9'`nexit 0`n"))
+    function Add-MockMvnw {
+        param([string]$TargetDir)
+        if ([System.OperatingSystem]::IsWindows()) {
+            $pwshPath = (Get-Process -Id $PID).Path
+            [System.IO.File]::WriteAllText((Join-Path $TargetDir 'mvnw.cmd'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockMvnVerPs`" %*`r`n")
+        } else {
+            $mw = Join-Path $TargetDir 'mvnw'
+            [System.IO.File]::WriteAllBytes($mw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockMvnVerPs`" `"`$@`"`n"))
+            & chmod +x $mw
+        }
+    }
 
     $docMatchMaven = Join-Path $tempRoot 'doctor-maven-match'
     [System.IO.Directory]::CreateDirectory($docMatchMaven) | Out-Null
-    [System.IO.File]::WriteAllBytes((Join-Path $docMatchMaven 'pom.xml'), $utf8NoBom.GetBytes("<project xmlns=`"http://maven.apache.org/POM/4.0.0`"><properties><maven.compiler.release>$localJdkMajor</maven.compiler.release></properties></project>"))
-    $rDocOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchMaven)
-    Assert-True ($rDocOk.ExitCode -eq 0 -and $rDocOk.Output -match 'JDK Version Match') 'doctor-stack passes on matching Maven JDK release' $rDocOk.Output
+    [System.IO.File]::WriteAllBytes((Join-Path $docMatchMaven 'pom.xml'), $utf8NoBom.GetBytes('<project xmlns="http://maven.apache.org/POM/4.0.0"><properties><maven.compiler.release>21</maven.compiler.release></properties></project>'))
+    Add-MockMvnw -TargetDir $docMatchMaven
+    $rDocOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchMaven) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocOk.ExitCode -eq 0 -and $rDocOk.Output -match '\[PASS\] JDK Version Match' -and $rDocOk.Output -match 'mvnw') 'doctor-stack passes on matching Maven JDK release and detects mvnw' $rDocOk.Output
 
-    $docMatchPlugin = Join-Path $tempRoot 'doctor-maven-plugin-release'
-    [System.IO.Directory]::CreateDirectory($docMatchPlugin) | Out-Null
-    $pluginPom = @"
+    $docDownlevelRelease = Join-Path $tempRoot 'doctor-maven-downlevel-release'
+    [System.IO.Directory]::CreateDirectory($docDownlevelRelease) | Out-Null
+    $pluginPom = @'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <build>
     <plugins>
       <plugin>
         <artifactId>maven-compiler-plugin</artifactId>
         <configuration>
-          <release>$localJdkMajor</release>
+          <release>17</release>
         </configuration>
       </plugin>
     </plugins>
   </build>
 </project>
-"@
-    [System.IO.File]::WriteAllBytes((Join-Path $docMatchPlugin 'pom.xml'), $utf8NoBom.GetBytes($pluginPom))
-    $rDocPlugin = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchPlugin)
-    Assert-True ($rDocPlugin.ExitCode -eq 0 -and $rDocPlugin.Output -match 'maven-compiler-plugin/release') 'doctor-stack parses maven-compiler-plugin <release>' $rDocPlugin.Output
+'@
+    [System.IO.File]::WriteAllBytes((Join-Path $docDownlevelRelease 'pom.xml'), $utf8NoBom.GetBytes($pluginPom))
+    Add-MockMvnw -TargetDir $docDownlevelRelease
+    $rDocPlugin = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docDownlevelRelease) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocPlugin.ExitCode -eq 0 -and $rDocPlugin.Output -match '\[PASS\] JDK Version Match' -and $rDocPlugin.Output -match 'maven-compiler-plugin/release') 'doctor-stack passes when newer javac (21) targets older JDK (17) via <release>' $rDocPlugin.Output
 
-    $docMismatchMaven = Join-Path $tempRoot 'doctor-maven-mismatch'
-    [System.IO.Directory]::CreateDirectory($docMismatchMaven) | Out-Null
-    [System.IO.File]::WriteAllBytes((Join-Path $docMismatchMaven 'pom.xml'), $utf8NoBom.GetBytes("<project><properties><java.version>$mismatchJdkMajor</java.version></properties></project>"))
-    $rDocBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMismatchMaven)
-    Assert-True ($rDocBad.ExitCode -eq 1 -and $rDocBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails on mismatched Maven target JDK' $rDocBad.Output
+    $docDownlevelLegacy = Join-Path $tempRoot 'doctor-maven-downlevel-legacy'
+    [System.IO.Directory]::CreateDirectory($docDownlevelLegacy) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docDownlevelLegacy 'pom.xml'), $utf8NoBom.GetBytes('<project><properties><maven.compiler.source>17</maven.compiler.source></properties></project>'))
+    Add-MockMvnw -TargetDir $docDownlevelLegacy
+    $rDocLegacyWarn = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docDownlevelLegacy) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocLegacyWarn.ExitCode -eq 0 -and $rDocLegacyWarn.Output -match '\[WARN\] JDK Version Match') 'doctor-stack emits WARN (exit 0) when newer javac targets older legacy source/target' $rDocLegacyWarn.Output
+
+    $docOlderJavacMaven = Join-Path $tempRoot 'doctor-maven-older-javac'
+    [System.IO.Directory]::CreateDirectory($docOlderJavacMaven) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docOlderJavacMaven 'pom.xml'), $utf8NoBom.GetBytes('<project><properties><java.version>25</java.version></properties></project>'))
+    Add-MockMvnw -TargetDir $docOlderJavacMaven
+    $rDocBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docOlderJavacMaven) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocBad.ExitCode -eq 1 -and $rDocBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails when active javac (21) is older than Maven target JDK (25)' $rDocBad.Output
 
     $docGradleMatch = Join-Path $tempRoot 'doctor-gradle-match'
     [System.IO.Directory]::CreateDirectory($docGradleMatch) | Out-Null
-    [System.IO.File]::WriteAllBytes((Join-Path $docGradleMatch 'build.gradle.kts'), $utf8NoBom.GetBytes("java { toolchain { languageVersion.set(JavaLanguageVersion.of($localJdkMajor)) } }`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $docGradleMatch 'build.gradle.kts'), $utf8NoBom.GetBytes("java { toolchain { languageVersion.set(JavaLanguageVersion.of(17)) } }`n"))
     if ([System.OperatingSystem]::IsWindows()) {
         $pwshPath = (Get-Process -Id $PID).Path
         [System.IO.File]::WriteAllText((Join-Path $docGradleMatch 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
@@ -529,12 +628,12 @@ exit 0
         [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
         & chmod +x $gw
     }
-    $rDocGradleOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleMatch)
-    Assert-True ($rDocGradleOk.ExitCode -eq 0 -and $rDocGradleOk.Output -match 'Build Tool \(Gradle\)') 'doctor-stack passes on matching Gradle JDK and gradlew' $rDocGradleOk.Output
+    $rDocGradleOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleMatch) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocGradleOk.ExitCode -eq 0 -and $rDocGradleOk.Output -match '\[PASS\] JDK Version Match' -and $rDocGradleOk.Output -match 'Build Tool \(Gradle\)') 'doctor-stack passes when newer javac (21) compiles Gradle toolchain 17' $rDocGradleOk.Output
 
     $docGradleBad = Join-Path $tempRoot 'doctor-gradle-mismatch'
     [System.IO.Directory]::CreateDirectory($docGradleBad) | Out-Null
-    [System.IO.File]::WriteAllBytes((Join-Path $docGradleBad 'build.gradle'), $utf8NoBom.GetBytes("sourceCompatibility = '$mismatchJdkMajor'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $docGradleBad 'build.gradle'), $utf8NoBom.GetBytes("sourceCompatibility = '25'`n"))
     if ([System.OperatingSystem]::IsWindows()) {
         $pwshPath = (Get-Process -Id $PID).Path
         [System.IO.File]::WriteAllText((Join-Path $docGradleBad 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
@@ -543,8 +642,8 @@ exit 0
         [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
         & chmod +x $gw
     }
-    $rDocGradleBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleBad)
-    Assert-True ($rDocGradleBad.ExitCode -eq 1 -and $rDocGradleBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails on mismatched Gradle target JDK' $rDocGradleBad.Output
+    $rDocGradleBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleBad) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocGradleBad.ExitCode -eq 1 -and $rDocGradleBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails when active javac (21) is older than Gradle target JDK (25)' $rDocGradleBad.Output
 
     $rDocInvalidHome = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchMaven) -EnvOverrides @{ JAVA_HOME = (Join-Path $tempRoot 'nonexistent-jdk') }
     Assert-True ($rDocInvalidHome.ExitCode -eq 1 -and $rDocInvalidHome.Output -match 'JAVA_HOME_INVALID') 'doctor-stack fails on nonexistent JAVA_HOME' $rDocInvalidHome.Output

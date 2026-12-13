@@ -60,15 +60,15 @@ pwsh -NoProfile -File ./ai-sop.ps1 Doctor
 ## 通用 JVM 测试执行器
 
 ```powershell
-# 单模块或多模块 Maven（自动破除 <skipTests>true</skipTests>，默认 Surefire 3.5.2）
+# 单模块或多模块 Maven（自动优先使用 mvnw/mvnw.cmd，破除 <skipTests>true</skipTests>；宿主 POM 已声明 Surefire 时沿用宿主配置，否则自动回退 Surefire 3.5.2）
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project game -Test SampleServiceTest
 
-# 覆盖 Surefire 版本并校验预期测试清单
+# 显式指定 Surefire 版本并校验预期测试清单
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project core -SurefireVersion 3.5.3 -ExpectedTestsFile ./.ai-workspace/context/expected-tests.json
 
-# Gradle 项目（自动优先使用 gradlew/gradlew.bat 并强制 --rerun-tasks）
-pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project app -Test com.example.AppTest
+# Gradle 项目（自动优先使用 gradlew/gradlew.bat 并强制 --rerun-tasks；支持 Class#m1+m2 多方法选择器）
+pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project app -Test com.example.AppTest#testA+testB
 ```
 
 ## 运行本仓库自测

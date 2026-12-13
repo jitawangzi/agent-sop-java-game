@@ -1,7 +1,6 @@
 {
   "schemaVersion": "1.0",
   "productionPatterns": [
-    "^(?i:(?:[^/]+/)*src/main)(?:/|$)",
     "^(?i:(?:[^/]+/)*src)(?:/|$)",
     "^(?i:(?:[^/]+/)*(?:proto|protocol|protocols))(?:/|$)",
     "^(?i:(?:[^/]+/)*(?:config|conf|configs|resources|gamedata|tables|xml))(?:/|$)",
@@ -15,9 +14,9 @@
       "(?im)^\\+\\s*.*?\\b\\w*(?:Dao|Repository|Repo|Mapper|Module|Entity|Store|Cache|Manager|Service)\\s*\\.\\s*(?:save|saveOrUpdate|saveAll|insert|update|upsert|delete|remove|persist|merge|flush|markDirty|dirty)\\w*\\b"
     ],
     "typeExtension": [
-      "(?im)^\\+\\s*.*?\\bswitch\\s*\\(",
-      "(?im)^\\+\\s*.*?\\bcase\\s+[A-Z0-9_]+\\s*:",
-      "(?im)^\\+\\s*.*?@[A-Za-z0-9_]*Type\\s*\\("
+      "(?im)^\\+\\s*.*?\\bswitch\\s*\\([^\\r\\n)]*(?:Type|Kind|Mode|Category|Action|Opcode|MsgId|Activity|Reward|Shop|Gift|Task|Event)[^\\r\\n)]*\\)",
+      "(?im)^\\+\\s*.*?\\bcase\\s+[A-Z0-9_]*(?:TYPE|KIND|MODE|ACTIVITY|SHOP|GIFT|REWARD|PAY|TASK|EVENT)[A-Z0-9_]*\\s*:",
+      "(?im)^\\+\\s*.*?@[A-Za-z0-9_]*(?:Type|Strategy|Handler)\\s*\\("
     ],
     "publicRouting": [
       "(?im)^\\+\\s*.*?\\b(?:registerHandler|putInvoker|registerMessage|registerProtocol|addRoute|registerRpc)\\b",
@@ -49,8 +48,8 @@
       },
       {
         "trigger": "GAME_CONFIG_TABLE_CHANGE",
-        "pattern": "(?im)^\\+\\s*.*?\\b\\w+(?:Config|Table|Template|Csv|Xml)(?:Manager|Loader|Registry|Repo)?\\b",
-        "detail": "Detected static game configuration access or schema change; verify full-table matrix coverage and missing-ID compatibility."
+        "pattern": "(?im)(?:^(?:\\+\\+\\+\\s+b/|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:csv|xml|json|xlsx|tsv|txt|bytes|bin)\\b|^\\+\\s*.*?\\b(?:Game|Item|Drop|Shop|Gift|Activity|Task|Quest|Skill|Buff|Monster|Hero|Level|Stage|Reward|Rank|Guild|Mail|Battle|Pay|Recharge)\\w*(?:Config|Cfg|Table|Data)(?:Manager|Loader|Registry|Repo)?\\b)",
+        "detail": "Detected static game configuration table or game-table loader change; verify full-table matrix coverage and missing-ID compatibility."
       }
     ]
   },

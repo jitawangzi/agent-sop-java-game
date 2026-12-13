@@ -4,8 +4,9 @@
     通用 JVM（Maven 单/多模块 & Gradle）测试执行器与防假绿门禁。
 .DESCRIPTION
     1. 自动识别单模块 Maven、多模块嵌套 Maven reactor 与 Gradle（优先使用 gradlew/gradlew.bat）；
-    2. Maven 模式强制破除 pom.xml 中的 <skipTests>true</skipTests>（传递 -DskipTests=false -Dmaven.test.skip=false），
-       默认使用 Surefire 3.5.2 并支持通过 -SurefireVersion 覆盖；
+    2. Maven 模式自动优先探测宿主 mvnw.cmd/mvnw（回退 PATH 中的 mvn），强制破除 pom.xml 中的 <skipTests>true</skipTests>
+       （传递 -DskipTests=false -Dmaven.test.skip=false）；若宿主 POM 已显式声明 maven-surefire-plugin 则默认继承宿主配置
+       （执行 surefire:test），未声明时自动回退至支持 JUnit 5 的 Surefire 3.5.2，亦可随时通过 -SurefireVersion 显式指定；
     3. Gradle 模式强制传递 --rerun-tasks，避免 UP-TO-DATE / 缓存命中造成的假绿；
     4. 构建前后快照报告时间戳，严格拒绝零执行、过期报告、跳过用例、清单缺失与拼错的 -Test 选择器。
 .PARAMETER WorkspaceRoot
@@ -19,9 +20,9 @@
 .PARAMETER ExpectedTestsFile
     可选 JSON 预期测试清单路径，逐项校验完整类名或完整类名#方法名在本轮真实执行且未跳过。
 .PARAMETER SurefireVersion
-    Maven Surefire 插件版本，默认 3.5.2。
+    可选 Maven Surefire 插件版本；留空时若宿主 POM 已声明 maven-surefire-plugin 则沿用宿主配置（surefire:test），否则回退 3.5.2。
 .PARAMETER MavenExecutable
-    Maven 可执行程序名或路径，默认 mvn。
+    可选 Maven 可执行程序路径；留空时自动优先使用宿主根目录 mvnw.cmd / mvnw，回退到 PATH 中的 mvn。
 .PARAMETER GradleExecutable
     可选 Gradle 可执行程序路径；省略时自动优先使用宿主根目录 gradlew.bat / gradlew，回退到 PATH 中的 gradle。
 .PARAMETER ExtraArgs
@@ -40,9 +41,9 @@ param(
 
     [string]$ExpectedTestsFile = '',
 
-    [string]$SurefireVersion = '3.5.2',
+    [string]$SurefireVersion = '',
 
-    [string]$MavenExecutable = 'mvn',
+    [string]$MavenExecutable = '',
 
     [string]$GradleExecutable = '',
 
@@ -132,6 +133,50 @@ function Get-MavenModuleDirectories {
     }
 
     return $ordered.ToArray()
+}
+
+function Resolve-MavenExecutablePath {
+    param(
+        [string]$RootDir,
+        [string]$ExplicitExecutable
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitExecutable)) {
+        return $ExplicitExecutable
+    }
+    $wrapperNames = if ([System.OperatingSystem]::IsWindows()) {
+        @('mvnw.cmd', 'mvnw.bat', 'mvnw')
+    } else {
+        @('mvnw', 'mvnw.cmd')
+    }
+    foreach ($name in $wrapperNames) {
+        $candidate = Join-Path $RootDir $name
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    $cmd = Get-Command 'mvn' -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) {
+        return $cmd.Source
+    }
+    return 'mvn'
+}
+
+function Test-MavenPomDeclaresSurefire {
+    param([string[]]$ModuleDirs)
+    foreach ($dir in $ModuleDirs) {
+        $pomPath = Join-Path $dir 'pom.xml'
+        if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
+        try {
+            [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
+            $nodes = $pom.SelectNodes('//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]')
+            if ($null -ne $nodes -and $nodes.Count -gt 0) {
+                return $true
+            }
+        } catch {
+            continue
+        }
+    }
+    return $false
 }
 
 function Get-MavenSurefireReports {
@@ -241,10 +286,25 @@ $expectedTests = @(Read-ExpectedJvmTests -Path $ExpectedTestsFile)
 $tool = Resolve-JvmBuildTool -RootDir $hostRoot -RequestedTool $BuildTool
 
 if ($tool -eq 'Maven') {
+    $mavenCmd = Resolve-MavenExecutablePath -RootDir $hostRoot -ExplicitExecutable $MavenExecutable
     $moduleDirs = @(Get-MavenModuleDirectories -RootDir $hostRoot -ExplicitProject $Project)
     $before = @{}
     foreach ($file in (Get-MavenSurefireReports -ModuleDirs $moduleDirs)) {
         $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
+    }
+
+    $surefireGoal = ''
+    $surefireDisplay = ''
+    if (-not [string]::IsNullOrWhiteSpace($SurefireVersion)) {
+        $surefireGoal = "org.apache.maven.plugins:maven-surefire-plugin:${SurefireVersion}:test"
+        $surefireDisplay = $SurefireVersion
+    } elseif (Test-MavenPomDeclaresSurefire -ModuleDirs $moduleDirs) {
+        $surefireGoal = 'surefire:test'
+        $surefireDisplay = 'pom-managed'
+    } else {
+        $fallbackSurefire = '3.5.2'
+        $surefireGoal = "org.apache.maven.plugins:maven-surefire-plugin:${fallbackSurefire}:test"
+        $surefireDisplay = "$fallbackSurefire(fallback)"
     }
 
     $mavenArgs = [System.Collections.Generic.List[string]]::new()
@@ -268,7 +328,7 @@ if ($tool -eq 'Maven') {
         $mavenArgs.Add("-Dtest=$Test")
     }
     $mavenArgs.Add('test-compile')
-    $mavenArgs.Add("org.apache.maven.plugins:maven-surefire-plugin:${SurefireVersion}:test")
+    $mavenArgs.Add($surefireGoal)
     foreach ($extra in $ExtraArgs) {
         if (-not [string]::IsNullOrWhiteSpace($extra)) {
             $mavenArgs.Add($extra)
@@ -277,7 +337,7 @@ if ($tool -eq 'Maven') {
 
     Push-Location $hostRoot
     try {
-        & $MavenExecutable @mavenArgs
+        & $mavenCmd @mavenArgs
         $exitCode = $LASTEXITCODE
         if ($null -eq $exitCode) { $exitCode = 0 }
         if ($exitCode -ne 0) {
@@ -290,7 +350,7 @@ if ($tool -eq 'Maven') {
             -ExpectedTests $expectedTests `
             -RequestedTestSelector $Test
         Write-Output ("JVM_TESTS_PASS: tool=maven executed={0} reports={1} expected={2} surefire={3} selector={4} project={5}" -f `
-            $evidence.Executed, $evidence.Reports, $evidence.Expected, $SurefireVersion, $Test, $Project)
+            $evidence.Executed, $evidence.Reports, $evidence.Expected, $surefireDisplay, $Test, $Project)
     } finally {
         Pop-Location
     }
@@ -317,8 +377,20 @@ if ($tool -eq 'Maven') {
         foreach ($rawToken in ($Test -split ',')) {
             $token = $rawToken.Trim()
             if ([string]::IsNullOrWhiteSpace($token)) { continue }
-            $gradleArgs.Add('--tests')
-            $gradleArgs.Add(($token -replace '#', '.'))
+            if ($token.Contains('#')) {
+                $parts = $token -split '#', 2
+                $classPart = $parts[0].Trim()
+                $methodSpec = $parts[1].Trim()
+                foreach ($methodName in ($methodSpec -split '\+')) {
+                    $m = $methodName.Trim()
+                    if ([string]::IsNullOrWhiteSpace($m)) { continue }
+                    $gradleArgs.Add('--tests')
+                    $gradleArgs.Add("$classPart.$m")
+                }
+            } else {
+                $gradleArgs.Add('--tests')
+                $gradleArgs.Add($token)
+            }
         }
     }
     foreach ($extra in $ExtraArgs) {
