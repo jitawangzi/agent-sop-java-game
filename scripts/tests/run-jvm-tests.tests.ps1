@@ -705,6 +705,20 @@ exit 0
     $rTeamForce = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Team', '-Force')
     Assert-True ($rTeamForce.ExitCode -eq 0 -and -not ([System.IO.File]::ReadAllText($readmeTarget)).Contains('Custom User Edit')) 'init-host overwrites existing files with -Force'
 
+    $teamWsGi = Join-Path $hostTeam '.ai-workspace/.gitignore'
+    Assert-True (Test-Path -LiteralPath $teamWsGi -PathType Leaf) 'Team init-host generates default .ai-workspace/.gitignore'
+    $teamWsGiText = [System.IO.File]::ReadAllText($teamWsGi)
+    Assert-True ($teamWsGiText -match '(?m)^/\.runtime/$' -and $teamWsGiText -match '(?m)^/\.external/$' -and $teamWsGiText -match '(?m)^\*\.local\.json$') 'Team .ai-workspace/.gitignore ignores runtime, external, and local json files' $teamWsGiText
+
+    # 6a-2. Maven Wrapper (mvnw) 宿主生成 wrapper-aware compile 命令
+    $hostMvnw = Join-Path $tempRoot 'host-team-mvnw'
+    [System.IO.Directory]::CreateDirectory($hostMvnw) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMvnw 'pom.xml'), $utf8NoBom.GetBytes('<project><artifactId>mvnw-game</artifactId></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMvnw 'mvnw.cmd'), $utf8NoBom.GetBytes("@echo off`n"))
+    $rMvnwInit = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostMvnw, '-CollaborationMode', 'Team')
+    $mvnwVcText = [System.IO.File]::ReadAllText((Join-Path $hostMvnw '.ai-workspace/context/verification-commands.json'))
+    Assert-True ($rMvnwInit.ExitCode -eq 0 -and $mvnwVcText -match '\./mvnw\.cmd' -and $mvnwVcText -match '\./mvnw') 'init-host generates mvnw-aware compile commands when mvnw wrapper exists' $mvnwVcText
+
     # 6b. Team 模式存在 .gitmodules 声明 .ai-sop 时不应忽略 .ai-sop/
     $hostTeamSubmod = Join-Path $tempRoot 'host-team-submodule'
     [System.IO.Directory]::CreateDirectory($hostTeamSubmod) | Out-Null

@@ -1,0 +1,6 @@
+# AI SOP workspace runtime & local scratch files
+/.runtime/
+/.artifacts/
+/.external/
+/studio-whole-review/
+*.local.json

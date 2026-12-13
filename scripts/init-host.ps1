@@ -67,10 +67,12 @@ function Get-HostProjectMetadata {
     $modules = [System.Collections.Generic.List[string]]::new()
     $anchors = [System.Collections.Generic.List[string]]::new()
     $usesGradleWrapper = $false
+    $usesMavenWrapper = $false
 
     $pomPath = Join-Path $RootDir 'pom.xml'
     if (Test-Path -LiteralPath $pomPath -PathType Leaf) {
         $buildTool = 'Maven'
+        $usesMavenWrapper = (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.cmd') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw') -PathType Leaf)
         $anchors.Add('pom.xml')
         try {
             [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
@@ -169,6 +171,7 @@ function Get-HostProjectMetadata {
         Modules           = $modules.ToArray()
         Anchors           = $anchors.ToArray()
         UsesGradleWrapper = $usesGradleWrapper
+        UsesMavenWrapper  = $usesMavenWrapper
     }
 }
 
@@ -211,12 +214,16 @@ $modulesMarkdown = if ($meta.Modules.Count -gt 0) {
 
 $compileCmdText = if ($meta.BuildTool -eq 'Gradle') {
     if ($meta.UsesGradleWrapper) { './gradlew compileJava' } else { 'gradle compileJava' }
+} elseif ($meta.UsesMavenWrapper) {
+    './mvnw -B -DskipTests compile'
 } else {
     'mvn -B -DskipTests compile'
 }
 
 $compileTestsCmdText = if ($meta.BuildTool -eq 'Gradle') {
     if ($meta.UsesGradleWrapper) { './gradlew testClasses' } else { 'gradle testClasses' }
+} elseif ($meta.UsesMavenWrapper) {
+    './mvnw -B -DskipTests test-compile'
 } else {
     'mvn -B -DskipTests test-compile'
 }
@@ -283,6 +290,11 @@ if ($meta.BuildTool -eq 'Gradle') {
     }
     $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
     $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
+} elseif ($meta.BuildTool -eq 'Maven' -and $meta.UsesMavenWrapper) {
+    $compileCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { './mvnw.cmd' } else { './mvnw' }; & `$m -B '-DskipTests' compile; exit `$LASTEXITCODE"
+    $compileTestsCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { './mvnw.cmd' } else { './mvnw' }; & `$m -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
+    $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
+    $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
 }
 $vcPath = Join-Path $contextDir 'verification-commands.json'
 if (Write-Utf8LfFile -Path $vcPath -Content ($verificationCommandsDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
@@ -294,6 +306,18 @@ $viTemplate = Render-TemplateContent -TemplateFileName 'verification-inputs.json
 $viPath = Join-Path $contextDir 'verification-inputs.json'
 if (Write-Utf8LfFile -Path $viPath -Content $viTemplate -Overwrite:$Force) {
     $createdFiles.Add('.ai-workspace/context/verification-inputs.json')
+}
+
+# 6b. Team 模式下幂等生成默认 .ai-workspace/.gitignore（便于独立 ai-workspace.git 开箱忽略运行产物）
+if ($CollaborationMode -eq 'Team') {
+    $wsGitignoreTpl = Join-Path $stackRoot 'templates/ai-workspace/.gitignore'
+    if (Test-Path -LiteralPath $wsGitignoreTpl -PathType Leaf) {
+        $wsGitignorePath = Join-Path $ws '.ai-workspace/.gitignore'
+        $wsGitignoreContent = [System.IO.File]::ReadAllText($wsGitignoreTpl)
+        if (Write-Utf8LfFile -Path $wsGitignorePath -Content $wsGitignoreContent -Overwrite:$Force) {
+            $createdFiles.Add('.ai-workspace/.gitignore')
+        }
+    }
 }
 
 # 7. 幂等更新根 .gitignore
