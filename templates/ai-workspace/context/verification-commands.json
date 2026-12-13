@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "commands": {
+    "compile": {
+      "kind": "compile",
+      "executable": "pwsh",
+      "arguments": [
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' compile; exit $LASTEXITCODE"
+      ],
+      "timeoutSeconds": 1800
+    },
+    "compile-tests": {
+      "kind": "compile",
+      "executable": "pwsh",
+      "arguments": [
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' test-compile; exit $LASTEXITCODE"
+      ],
+      "timeoutSeconds": 1800
+    },
+    "jvm-tests": {
+      "kind": "test",
+      "batch": "jvm-tests",
+      "executable": "pwsh",
+      "arguments": [
+        "-NoProfile",
+        "-File",
+        "./.ai-stack/scripts/run-jvm-tests.ps1"
+      ],
+      "timeoutSeconds": 1800
+    }
+  }
+}

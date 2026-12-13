@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.0",
+  "include": [
+    ".ai-workspace/context"
+  ],
+  "exclude": [
+    {
+      "path": "logs",
+      "reason": "Runtime server logs written during execution; not source, build input, or test fixtures."
+    }
+  ]
+}

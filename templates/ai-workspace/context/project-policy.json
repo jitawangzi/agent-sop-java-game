@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "1.0",
+  "additionalProductionPatterns": [],
+  "vcsDeliveryPolicy": {
+    "collaborationMode": "team-reviewed",
+    "hostCode": "manual",
+    "aiWorkspace": "auto-push",
+    "aiSpecs": "auto-push"
+  }
+}

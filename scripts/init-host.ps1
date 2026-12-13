@@ -1,0 +1,438 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+    第 2 层 Java 游戏服务端技术栈宿主初始化脚本（与 L1 ai-sop.ps1 InitHost 对接）。
+.DESCRIPTION
+    自动探测宿主 Maven（单/多模块 pom.xml）或 Gradle（build.gradle*/settings.gradle*）工程结构，
+    幂等生成第 3 层最小宿主骨架（.ai-workspace/context/* 与 .ai-specs/features/）并更新根 .gitignore。
+.PARAMETER WorkspaceRoot
+    宿主项目根目录（必填）。
+.PARAMETER CollaborationMode
+    协作模式：Team（默认，.ai-workspace 与 .ai-specs 独立仓库协作）或 Solo（共享单仓协作）。
+.PARAMETER Force
+    强制覆盖已存在的骨架文件。
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [string]$WorkspaceRoot,
+
+    [ValidateSet('Team', 'Solo')]
+    [string]$CollaborationMode = 'Team',
+
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$ws = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+if (-not (Test-Path -LiteralPath $ws -PathType Container)) {
+    throw "INIT_HOST_WORKSPACE_MISSING: workspace directory does not exist: $ws"
+}
+
+$stackRoot = Split-Path -Parent $PSScriptRoot
+$templateContextDir = Join-Path $stackRoot 'templates/ai-workspace/context'
+if (-not (Test-Path -LiteralPath $templateContextDir -PathType Container)) {
+    throw "INIT_HOST_TEMPLATES_MISSING: template directory not found: $templateContextDir"
+}
+
+function Write-Utf8LfFile {
+    param(
+        [string]$Path,
+        [string]$Content,
+        [switch]$Overwrite
+    )
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and -not $Overwrite) {
+        return $false
+    }
+    $dir = Split-Path -Parent $Path
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
+        [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+    }
+    $lf = ($Content -replace "`r`n", "`n")
+    if (-not $lf.EndsWith("`n")) {
+        $lf += "`n"
+    }
+    [System.IO.File]::WriteAllBytes($Path, $utf8NoBom.GetBytes($lf))
+    return $true
+}
+
+function Get-HostProjectMetadata {
+    param([string]$RootDir)
+
+    $projectName = Split-Path -Leaf $RootDir
+    $buildTool = 'Generic JVM'
+    $targetJdk = '待确认（请检查构建配置）'
+    $modules = [System.Collections.Generic.List[string]]::new()
+    $anchors = [System.Collections.Generic.List[string]]::new()
+    $usesGradleWrapper = $false
+
+    $pomPath = Join-Path $RootDir 'pom.xml'
+    if (Test-Path -LiteralPath $pomPath -PathType Leaf) {
+        $buildTool = 'Maven'
+        $anchors.Add('pom.xml')
+        try {
+            [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
+            $nameNode = $pom.SelectSingleNode('/*[local-name()="project"]/*[local-name()="name"]')
+            $artifactNode = $pom.SelectSingleNode('/*[local-name()="project"]/*[local-name()="artifactId"]')
+            if ($null -ne $nameNode -and -not [string]::IsNullOrWhiteSpace($nameNode.InnerText)) {
+                $projectName = $nameNode.InnerText.Trim()
+            } elseif ($null -ne $artifactNode -and -not [string]::IsNullOrWhiteSpace($artifactNode.InnerText)) {
+                $projectName = $artifactNode.InnerText.Trim()
+            }
+
+            $props = @{}
+            foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
+                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+            }
+            $jdkXPaths = @(
+                '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="release"]',
+                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.release"]',
+                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="java.version"]',
+                '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="source"]',
+                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.source"]'
+            )
+            foreach ($xp in $jdkXPaths) {
+                $node = $pom.SelectSingleNode($xp)
+                if ($null -eq $node) { continue }
+                $val = ([string]$node.InnerText).Trim()
+                if ($val -match '^\$\{([^}]+)\}$' -and $props.ContainsKey($Matches[1])) {
+                    $val = $props[$Matches[1]]
+                }
+                if (-not [string]::IsNullOrWhiteSpace($val)) {
+                    $targetJdk = "JDK $val"
+                    break
+                }
+            }
+
+            foreach ($modNode in $pom.SelectNodes('//*[local-name()="modules"]/*[local-name()="module"]')) {
+                $m = ([string]$modNode.InnerText).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($m) -and -not $modules.Contains($m)) {
+                    $modules.Add($m)
+                }
+            }
+        } catch {
+            Write-Warning "解析 $pomPath 失败，将使用默认宿主元数据: $($_.Exception.Message)"
+        }
+    } else {
+        $gradleFiles = @('build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts')
+        $hasGradle = $false
+        foreach ($gf in $gradleFiles) {
+            if (Test-Path -LiteralPath (Join-Path $RootDir $gf) -PathType Leaf) {
+                $hasGradle = $true
+                $anchors.Add($gf)
+            }
+        }
+        if ($hasGradle -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf)) {
+            $buildTool = 'Gradle'
+            $usesGradleWrapper = (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf)
+            foreach ($sf in @('settings.gradle', 'settings.gradle.kts')) {
+                $sp = Join-Path $RootDir $sf
+                if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) { continue }
+                $raw = [System.IO.File]::ReadAllText($sp)
+                $rn = [regex]::Match($raw, '(?m)rootProject\.name\s*=\s*[''"]([^''"]+)[''"]')
+                if ($rn.Success) { $projectName = $rn.Groups[1].Value.Trim() }
+                foreach ($inc in [regex]::Matches($raw, '(?m)\binclude\s*\(?([^\r\n\)]+)\)?')) {
+                    foreach ($tok in [regex]::Matches($inc.Groups[1].Value, '[''"]([^''"]+)[''"]')) {
+                        $m = $tok.Groups[1].Value.Trim().TrimStart(':')
+                        if (-not [string]::IsNullOrWhiteSpace($m) -and -not $modules.Contains($m)) {
+                            $modules.Add($m)
+                        }
+                    }
+                }
+            }
+            foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
+                $bp = Join-Path $RootDir $bf
+                if (-not (Test-Path -LiteralPath $bp -PathType Leaf)) { continue }
+                $raw = [System.IO.File]::ReadAllText($bp)
+                foreach ($pat in @(
+                    'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)',
+                    'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)',
+                    'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)',
+                    'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)'
+                )) {
+                    $jm = [regex]::Match($raw, $pat)
+                    if ($jm.Success) {
+                        $targetJdk = "JDK $($jm.Groups[1].Value)"
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        ProjectName       = $projectName
+        BuildTool         = $buildTool
+        TargetJdk         = $targetJdk
+        Modules           = $modules.ToArray()
+        Anchors           = $anchors.ToArray()
+        UsesGradleWrapper = $usesGradleWrapper
+    }
+}
+
+function Render-TemplateContent {
+    param(
+        [string]$TemplateFileName,
+        [hashtable]$Tokens
+    )
+    $tplPath = Join-Path $templateContextDir $TemplateFileName
+    if (-not (Test-Path -LiteralPath $tplPath -PathType Leaf)) {
+        throw "INIT_HOST_TEMPLATE_MISSING: $tplPath"
+    }
+    $text = [System.IO.File]::ReadAllText($tplPath)
+    foreach ($k in $Tokens.Keys) {
+        $text = $text.Replace("{{$k}}", [string]$Tokens[$k])
+    }
+    return $text
+}
+
+# 1. 创建目标目录
+$specsFeaturesDir = Join-Path $ws '.ai-specs/features'
+$contextDir = Join-Path $ws '.ai-workspace/context'
+[System.IO.Directory]::CreateDirectory($specsFeaturesDir) | Out-Null
+[System.IO.Directory]::CreateDirectory($contextDir) | Out-Null
+
+# 2. 探测宿主项目元数据
+$meta = Get-HostProjectMetadata -RootDir $ws
+$expiresAt = ([DateTimeOffset]::UtcNow.AddMonths(6)).ToString('yyyy-MM')
+$contextMetaHeader = if ($meta.Anchors.Count -gt 0) {
+    "<!-- context-meta owner:team expiresAt:$expiresAt anchors:$($meta.Anchors -join ',') -->"
+} else {
+    "<!-- context-meta owner:team expiresAt:$expiresAt -->"
+}
+
+$modulesMarkdown = if ($meta.Modules.Count -gt 0) {
+    ($meta.Modules | ForEach-Object { "- ``$_``：待补充职责与核心入口" }) -join "`n"
+} else {
+    "- 单模块结构（根目录）：待补充核心包路径与启动入口"
+}
+
+$compileCmdText = if ($meta.BuildTool -eq 'Gradle') {
+    if ($meta.UsesGradleWrapper) { './gradlew compileJava' } else { 'gradle compileJava' }
+} else {
+    'mvn -B -DskipTests compile'
+}
+
+$compileTestsCmdText = if ($meta.BuildTool -eq 'Gradle') {
+    if ($meta.UsesGradleWrapper) { './gradlew testClasses' } else { 'gradle testClasses' }
+} else {
+    'mvn -B -DskipTests test-compile'
+}
+
+$tokens = @{
+    CONTEXT_META      = $contextMetaHeader
+    PROJECT_NAME      = $meta.ProjectName
+    BUILD_TOOL        = $meta.BuildTool
+    TARGET_JDK        = $meta.TargetJdk
+    MODULES_MARKDOWN  = $modulesMarkdown
+    COMPILE_CMD       = $compileCmdText
+    COMPILE_TESTS_CMD = $compileTestsCmdText
+    TEST_RUNNER_CMD   = 'pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1'
+}
+
+$createdFiles = [System.Collections.Generic.List[string]]::new()
+
+# 3. 幂等渲染 Markdown 上下文骨架
+$markdownFiles = @(
+    'README.md',
+    'project-summary.md',
+    'coding-style.md',
+    'business-logic-pattern.md',
+    'project-tooling.md',
+    'defect-checkpoints.md'
+)
+foreach ($mf in $markdownFiles) {
+    $rendered = Render-TemplateContent -TemplateFileName $mf -Tokens $tokens
+    $destPath = Join-Path $contextDir $mf
+    if (Write-Utf8LfFile -Path $destPath -Content $rendered -Overwrite:$Force) {
+        $createdFiles.Add(".ai-workspace/context/$mf")
+    }
+}
+
+# 4. 幂等生成 project-policy.json（严格满足 project-policy.schema.json）
+$vcsDeliveryPolicy = if ($CollaborationMode -eq 'Solo') {
+    [ordered]@{
+        collaborationMode = 'solo-unreviewed'
+        hostCode          = 'auto-push'
+        aiWorkspace       = 'shared-repo'
+        aiSpecs           = 'shared-repo'
+    }
+} else {
+    [ordered]@{
+        collaborationMode = 'team-reviewed'
+        hostCode          = 'manual'
+        aiWorkspace       = 'auto-push'
+        aiSpecs           = 'auto-push'
+    }
+}
+$policyDoc = [ordered]@{
+    schemaVersion                = '1.0'
+    additionalProductionPatterns = @()
+    vcsDeliveryPolicy            = $vcsDeliveryPolicy
+}
+$policyPath = Join-Path $contextDir 'project-policy.json'
+if (Write-Utf8LfFile -Path $policyPath -Content ($policyDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
+    $createdFiles.Add('.ai-workspace/context/project-policy.json')
+}
+
+# 5. 幂等生成 verification-commands.json（指向 ./.ai-stack/scripts/run-jvm-tests.ps1，严格满足 verification-commands.schema.json）
+$compileCmdLine = if ($meta.BuildTool -eq 'Gradle') {
+    if ($meta.UsesGradleWrapper) {
+        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g compileJava; exit `$LASTEXITCODE"
+    } else {
+        "`$ErrorActionPreference='Stop'; & gradle compileJava; exit `$LASTEXITCODE"
+    }
+} else {
+    "`$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' compile; exit `$LASTEXITCODE"
+}
+
+$compileTestsCmdLine = if ($meta.BuildTool -eq 'Gradle') {
+    if ($meta.UsesGradleWrapper) {
+        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g testClasses; exit `$LASTEXITCODE"
+    } else {
+        "`$ErrorActionPreference='Stop'; & gradle testClasses; exit `$LASTEXITCODE"
+    }
+} else {
+    "`$ErrorActionPreference='Stop'; & mvn -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
+}
+
+$verificationCommandsDoc = [ordered]@{
+    schemaVersion = '1.0'
+    commands      = [ordered]@{
+        compile = [ordered]@{
+            kind           = 'compile'
+            executable     = 'pwsh'
+            arguments      = @('-NoProfile', '-Command', $compileCmdLine)
+            timeoutSeconds = 1800
+        }
+        'compile-tests' = [ordered]@{
+            kind           = 'compile'
+            executable     = 'pwsh'
+            arguments      = @('-NoProfile', '-Command', $compileTestsCmdLine)
+            timeoutSeconds = 1800
+        }
+        'jvm-tests' = [ordered]@{
+            kind           = 'test'
+            batch          = 'jvm-tests'
+            executable     = 'pwsh'
+            arguments      = @('-NoProfile', '-File', './.ai-stack/scripts/run-jvm-tests.ps1')
+            timeoutSeconds = 1800
+        }
+    }
+}
+$vcPath = Join-Path $contextDir 'verification-commands.json'
+if (Write-Utf8LfFile -Path $vcPath -Content ($verificationCommandsDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
+    $createdFiles.Add('.ai-workspace/context/verification-commands.json')
+}
+
+# 6. 幂等生成 verification-inputs.json（严格满足 verification-inputs.schema.json）
+$viTemplate = Render-TemplateContent -TemplateFileName 'verification-inputs.json' -Tokens $tokens
+$viPath = Join-Path $contextDir 'verification-inputs.json'
+if (Write-Utf8LfFile -Path $viPath -Content $viTemplate -Overwrite:$Force) {
+    $createdFiles.Add('.ai-workspace/context/verification-inputs.json')
+}
+
+# 7. 幂等更新根 .gitignore
+$gitignorePath = Join-Path $ws '.gitignore'
+$gitmodulesPath = Join-Path $ws '.gitmodules'
+$hasAiSopSubmodule = $false
+if (Test-Path -LiteralPath $gitmodulesPath -PathType Leaf) {
+    $gmText = [System.IO.File]::ReadAllText($gitmodulesPath)
+    if ($gmText -match '(?m)^\s*path\s*=\s*\.ai-sop\s*$') {
+        $hasAiSopSubmodule = $true
+    }
+}
+
+$requiredIgnoreEntries = if ($CollaborationMode -eq 'Solo') {
+    $soloEntries = [System.Collections.Generic.List[string]]::new()
+    if (-not $hasAiSopSubmodule) {
+        $soloEntries.Add('.ai-sop/')
+    }
+    foreach ($entry in @(
+        '.ai-workspace/.runtime/',
+        '.ai-specs/.runtime/',
+        '.ai-stack/',
+        '.ai-sop-staging/',
+        '.agents/',
+        '.claude/',
+        '.codex/',
+        '.cursor/',
+        '.github/hooks/ai-sop.json',
+        '.pi/'
+    )) {
+        $soloEntries.Add($entry)
+    }
+    $soloEntries.ToArray()
+} else {
+    $teamEntries = [System.Collections.Generic.List[string]]::new()
+    if (-not $hasAiSopSubmodule) {
+        $teamEntries.Add('.ai-sop/')
+    }
+    foreach ($entry in @(
+        '.ai-workspace/',
+        '.ai-workspace/.runtime/',
+        '.ai-specs/',
+        '.ai-specs/.runtime/',
+        '.ai-stack/',
+        '.ai-sop-staging/',
+        '.agents/',
+        '.claude/',
+        '.codex/',
+        '.cursor/',
+        '.github/hooks/ai-sop.json',
+        '.pi/'
+    )) {
+        $teamEntries.Add($entry)
+    }
+    $teamEntries.ToArray()
+}
+
+$existingLines = if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
+    @(([System.IO.File]::ReadAllText($gitignorePath) -replace "`r`n", "`n") -split "`n")
+} else {
+    @()
+}
+$existingSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+foreach ($line in $existingLines) {
+    [void]$existingSet.Add($line.Trim())
+}
+$missingEntries = [System.Collections.Generic.List[string]]::new()
+foreach ($entry in $requiredIgnoreEntries) {
+    if (-not $existingSet.Contains($entry)) {
+        $missingEntries.Add($entry)
+    }
+}
+
+$gitignoreUpdated = $false
+if ($missingEntries.Count -gt 0) {
+    $baseContent = if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
+        ([System.IO.File]::ReadAllText($gitignorePath) -replace "`r`n", "`n").TrimEnd("`n")
+    } else {
+        ''
+    }
+    $appendBlock = @("# AI SOP ($CollaborationMode mode)") + $missingEntries.ToArray()
+    $newContent = if ([string]::IsNullOrEmpty($baseContent)) {
+        ($appendBlock -join "`n") + "`n"
+    } else {
+        $baseContent + "`n`n" + ($appendBlock -join "`n") + "`n"
+    }
+    [System.IO.File]::WriteAllBytes($gitignorePath, $utf8NoBom.GetBytes($newContent))
+    $gitignoreUpdated = $true
+}
+
+Write-Output ([ordered]@{
+    status              = 'OK'
+    stack               = 'agent-sop-java-game'
+    workspaceRoot       = $ws
+    projectName         = $meta.ProjectName
+    buildTool           = $meta.BuildTool
+    targetJdk           = $meta.TargetJdk
+    modules             = $meta.Modules
+    collaborationMode   = $CollaborationMode
+    specsDirectory      = $specsFeaturesDir
+    createdFiles        = $createdFiles.ToArray()
+    gitignoreUpdated    = $gitignoreUpdated
+    gitignoreAddedCount = $missingEntries.Count
+} | ConvertTo-Json -Depth 6)

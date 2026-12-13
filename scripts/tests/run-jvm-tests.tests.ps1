@@ -1,0 +1,670 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+    agent-sop-java-game 全仓自动化自测套件。
+.DESCRIPTION
+    覆盖以下验证维度：
+    1. 全仓零宿主私有符号泄漏、全仓 .ps1/.json/.md 零 UTF-8 BOM 与 LF 换行、禁用命令与 PS AST 语法校验；
+    2. stack.json 元数据与 stack-policy.json Schema 校验（存在 L1 agent-sop 时直连 project-policy.schema.json）；
+    3. jvm-test-evidence.ps1 防假绿校验（零执行、过期报告、跳过用例、失败、ExpectedTestsFile 与拼错选择器）；
+    4. run-jvm-tests.ps1 单模块 Maven、多模块嵌套 Maven（破除 <skipTests>true</skipTests>）、拼错 -Test 与 Gradle 场景；
+    5. doctor-stack.ps1 对 JDK 版本匹配/不匹配、无效 JAVA_HOME 与 Maven/Gradle 探测行为；
+    6. init-host.ps1 在 Team/Solo 模式下的骨架生成、幂等性、.gitignore、Schema 校验及与 L1 check-workspace-base.ps1 联动通过。
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$scriptsDir = Join-Path $repoRoot 'scripts'
+$evidenceScript = Join-Path $scriptsDir 'jvm-test-evidence.ps1'
+$runnerScript = Join-Path $scriptsDir 'run-jvm-tests.ps1'
+$doctorScript = Join-Path $scriptsDir 'doctor-stack.ps1'
+$initHostScript = Join-Path $scriptsDir 'init-host.ps1'
+$stackPolicyPath = Join-Path $repoRoot 'stack-policy.json'
+$stackJsonPath = Join-Path $repoRoot 'stack.json'
+
+. $evidenceScript
+
+$script:Passed = 0
+$script:Failed = 0
+$script:FailureMessages = [System.Collections.Generic.List[string]]::new()
+
+function Assert-True {
+    param(
+        [bool]$Condition,
+        [string]$Name,
+        [string]$Detail = ''
+    )
+    if ($Condition) {
+        $script:Passed++
+        Write-Output "[PASS] $Name"
+    } else {
+        $script:Failed++
+        $msg = if ([string]::IsNullOrWhiteSpace($Detail)) { $Name } else { "$Name :: $Detail" }
+        $script:FailureMessages.Add($msg)
+        Write-Output "[FAIL] $msg"
+    }
+}
+
+function Assert-ThrowsCode {
+    param(
+        [scriptblock]$Action,
+        [string]$ExpectedCode,
+        [string]$Name
+    )
+    $caught = $null
+    try {
+        $null = & $Action
+    } catch {
+        $caught = $_.Exception.Message
+    }
+    Assert-True ($null -ne $caught -and $caught.Contains($ExpectedCode)) $Name "expected='$ExpectedCode', actual='$caught'"
+}
+
+function Invoke-PwshScript {
+    param(
+        [string]$ScriptPath,
+        [string[]]$Arguments = @(),
+        [hashtable]$EnvOverrides = @{}
+    )
+    $savedEnv = @{}
+    foreach ($k in $EnvOverrides.Keys) {
+        $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k)
+        [System.Environment]::SetEnvironmentVariable($k, $EnvOverrides[$k])
+    }
+    try {
+        $pwshExe = (Get-Process -Id $PID).Path
+        $out = (& $pwshExe -NoProfile -File $ScriptPath @Arguments 2>&1) | Out-String
+        $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = 0 }
+        return [pscustomobject]@{
+            ExitCode = $code
+            Output   = $out
+        }
+    } finally {
+        foreach ($k in $savedEnv.Keys) {
+            [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k])
+        }
+    }
+}
+
+function Find-L1SopRoot {
+    $candidates = @(
+        (Join-Path (Split-Path -Parent $repoRoot) 'agent-sop'),
+        'D:\work-all\agent-sop'
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath (Join-Path $c 'schemas/project-policy.schema.json') -PathType Leaf) {
+            return [System.IO.Path]::GetFullPath($c)
+        }
+    }
+    return $null
+}
+
+$l1SopRoot = Find-L1SopRoot
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('agent-sop-java-game-tests-' + [guid]::NewGuid().ToString('N'))
+[System.IO.Directory]::CreateDirectory($tempRoot) | Out-Null
+
+try {
+    # =========================================================================
+    # 1. 全仓卫生、零宿主私有符号泄漏、编码、禁用命令与 PS AST 校验
+    # =========================================================================
+    $requiredRepoFiles = @(
+        'README.md',
+        '.gitignore',
+        'stack.json',
+        'stack-policy.json',
+        'rules/coding-style-base.md',
+        'rules/architecture-principles.md',
+        'rules/defect-catalog.md',
+        'skills/dual-track-acceptance/SKILL.md',
+        'scripts/jvm-test-evidence.ps1',
+        'scripts/run-jvm-tests.ps1',
+        'scripts/doctor-stack.ps1',
+        'scripts/init-host.ps1'
+    )
+    foreach ($rel in $requiredRepoFiles) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot $rel) -PathType Leaf) "Repo asset exists: $rel"
+    }
+
+    # 通过运行时拼接构造黑名单，确保测试脚本正文自身零字面命中。
+    $forbiddenTokens = @(
+        ('cn' + '.' + 'game'),
+        ('com' + '.' + 'joyfort'),
+        ('Player' + 'Helper'),
+        ('Db' + 'Entity'),
+        ('Pb' + 'Protocol'),
+        ('TagManager' + 'Test'),
+        ('InProcess' + 'AcceptanceKit'),
+        ('ModuleAcceptance' + 'Engine'),
+        ('gm-' + 'console'),
+        ('180' + '80'),
+        ('dual-agent' + '-studio')
+    )
+
+    $allRepoFiles = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Force |
+        Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
+
+    $leakHits = [System.Collections.Generic.List[string]]::new()
+    $bomHits = [System.Collections.Generic.List[string]]::new()
+    $crlfHits = [System.Collections.Generic.List[string]]::new()
+    $startProcessHits = [System.Collections.Generic.List[string]]::new()
+    $astErrors = [System.Collections.Generic.List[string]]::new()
+    $forbiddenCmd = 'Start-' + 'Process'
+
+    foreach ($file in $allRepoFiles) {
+        $rel = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+
+        foreach ($tok in $forbiddenTokens) {
+            if ($text.IndexOf($tok, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $leakHits.Add("$rel -> $tok")
+            }
+        }
+
+        if ($file.Extension -in @('.ps1', '.json', '.md') -or $file.Name -eq '.gitignore') {
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+                $bomHits.Add($rel)
+            }
+            if ($text.Contains("`r`n")) {
+                $crlfHits.Add($rel)
+            }
+        }
+
+        if ($file.Extension -eq '.ps1') {
+            if ($text.IndexOf($forbiddenCmd, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $startProcessHits.Add($rel)
+            }
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+                $astErrors.Add("$rel`: $($parseErrors[0].Message)")
+            }
+        }
+    }
+
+    Assert-True ($leakHits.Count -eq 0) 'Zero host-private symbol leaks across entire repo' ($leakHits -join '; ')
+    Assert-True ($bomHits.Count -eq 0) 'Zero UTF-8 BOM across .ps1/.json/.md/.gitignore files' ($bomHits -join '; ')
+    Assert-True ($crlfHits.Count -eq 0) 'LF-only line endings across .ps1/.json/.md/.gitignore files' ($crlfHits -join '; ')
+    Assert-True ($startProcessHits.Count -eq 0) 'Zero forbidden process launcher calls in .ps1 files' ($startProcessHits -join '; ')
+    Assert-True ($astErrors.Count -eq 0) 'PowerShell AST parses cleanly for all .ps1 files' ($astErrors -join '; ')
+
+    # =========================================================================
+    # 2. stack.json & stack-policy.json 契约与 Schema 校验
+    # =========================================================================
+    $stackMeta = [System.IO.File]::ReadAllText($stackJsonPath) | ConvertFrom-Json
+    Assert-True ($stackMeta.name -eq 'agent-sop-java-game' -and $stackMeta.schemaVersion -eq '1.0' -and $stackMeta.targetStack -eq 'java-game-server') 'stack.json declares required identity fields'
+    Assert-True (@($stackMeta.requiredSopFeatures).Count -gt 0) 'stack.json declares requiredSopFeatures'
+
+    $stackPolicyRaw = [System.IO.File]::ReadAllText($stackPolicyPath)
+    $stackPolicyObj = $stackPolicyRaw | ConvertFrom-Json
+    Assert-True ($stackPolicyObj.schemaVersion -eq '1.0' -and @($stackPolicyObj.productionPatterns).Count -ge 4) 'stack-policy.json has valid schemaVersion and productionPatterns'
+
+    $expectedReqCtx = @('README.md', 'project-summary.md', 'coding-style.md', 'business-logic-pattern.md', 'project-tooling.md')
+    $actualReqCtx = @($stackPolicyObj.requiredContextFiles)
+    $ctxMatch = ($actualReqCtx.Count -eq $expectedReqCtx.Count) -and ((Compare-Object $expectedReqCtx $actualReqCtx).Count -eq 0)
+    Assert-True $ctxMatch 'stack-policy.json requiredContextFiles matches contract' ("actual=$($actualReqCtx -join ',')")
+
+    $regexErrors = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in @($stackPolicyObj.productionPatterns)) {
+        try { [void][regex]::new($p) } catch { $regexErrors.Add($p) }
+    }
+    foreach ($cat in @('statePersistenceMutation', 'typeExtension', 'publicRouting', 'compatConcurrency', 'structuralConfig')) {
+        foreach ($p in @($stackPolicyObj.riskPatterns.$cat)) {
+            try { [void][regex]::new($p) } catch { $regexErrors.Add("$cat`:$p") }
+        }
+    }
+    foreach ($c in @($stackPolicyObj.riskPatterns.custom)) {
+        try { [void][regex]::new($c.pattern) } catch { $regexErrors.Add("custom:$($c.trigger)") }
+    }
+    Assert-True ($regexErrors.Count -eq 0) 'All regex patterns in stack-policy.json compile cleanly' ($regexErrors -join '; ')
+
+    if ($null -ne $l1SopRoot) {
+        $policySchema = Join-Path $l1SopRoot 'schemas/project-policy.schema.json'
+        $schemaErr = $null
+        $schemaOk = $stackPolicyRaw | Test-Json -SchemaFile $policySchema -ErrorAction SilentlyContinue -ErrorVariable schemaErr
+        Assert-True ([bool]$schemaOk) 'stack-policy.json passes L1 project-policy.schema.json' (($schemaErr | Out-String).Trim())
+    }
+
+    # 校验双轨验收 Skill 包含 acceptance-target 契约块
+    $skillText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'skills/dual-track-acceptance/SKILL.md'))
+    Assert-True ($skillText.Contains('<!-- acceptance-target:')) 'dual-track-acceptance SKILL.md defines acceptance-target block'
+    Assert-True ($skillText.Contains('SPEC_CODE_MISMATCH') -and $skillText.Contains('DOC_DRIFT_WARNING') -and $skillText.Contains('LEGACY_CODE_INFERRED')) 'dual-track-acceptance SKILL.md defines 3-tier conflict arbitration'
+
+    # =========================================================================
+    # 3. jvm-test-evidence.ps1 防假绿核验单元测试
+    # =========================================================================
+    $evFixture = Join-Path $tempRoot 'evidence-fixtures'
+    [System.IO.Directory]::CreateDirectory($evFixture) | Out-Null
+
+    function Write-XmlFixture {
+        param([string]$Body)
+        $p = Join-Path $evFixture ('TEST-' + [guid]::NewGuid().ToString('N') + '.xml')
+        [System.IO.File]::WriteAllBytes($p, $utf8NoBom.GetBytes($Body))
+        return Get-Item -LiteralPath $p
+    }
+
+    $goodXml = Write-XmlFixture '<testsuite tests="2" skipped="0" failures="0" errors="0"><testcase classname="example.Target" name="required"/><testcase classname="example.Target" name="other"/></testsuite>'
+    $otherXml = Write-XmlFixture '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="example.Other" name="passes"/></testsuite>'
+    $gradleMethodXml = Write-XmlFixture '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="example.GradleTarget" name="verifyFlow()"/></testsuite>'
+
+    $evRes = Assert-JvmTestEvidence -ReportFiles @($goodXml) -ExpectedTests @('example.Target', 'example.Target#required')
+    Assert-True ($evRes.Executed -eq 2 -and $evRes.Expected -eq 2) 'jvm-test-evidence accepts valid class and method expectations'
+
+    $evGradle = Assert-JvmTestEvidence -ReportFiles @($gradleMethodXml) -ExpectedTests @('example.GradleTarget#verifyFlow') -RequestedTestSelector 'example.GradleTarget#verifyFlow'
+    Assert-True ($evGradle.Executed -eq 1) 'jvm-test-evidence matches Gradle JUnit 5 method() naming'
+
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($otherXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_MISSING' 'jvm-test-evidence rejects missing expected class'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($goodXml) -ExpectedTests @('example.Target#missing') } 'JAVA_EXPECTED_TEST_MISSING' 'jvm-test-evidence rejects missing expected method'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($goodXml) -ExpectedTests @('example.Target#Required') } 'JAVA_EXPECTED_TEST_MISSING' 'jvm-test-evidence enforces case-sensitive method matching'
+
+    $skippedXml = Write-XmlFixture '<testsuite tests="2" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required"><skipped/></testcase><testcase classname="example.Target" name="other"/></testsuite>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -ExpectedTests @('example.Target#required') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects skipped expected method'
+
+    $allSkippedXml = Write-XmlFixture '<testsuite tests="1" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required"><skipped/></testcase></testsuite>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($allSkippedXml, $otherXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects all-skipped expected class'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($allSkippedXml) } 'JAVA_TESTS_NOT_EXECUTED' 'jvm-test-evidence rejects zero non-skipped executed tests'
+
+    $failedXml = Write-XmlFixture '<testsuite tests="1" skipped="0" failures="1" errors="0"><testcase classname="example.Target" name="required"><failure message="boom"/></testcase></testsuite>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($failedXml) } 'JAVA_TESTS_FAILED' 'jvm-test-evidence rejects test failures'
+
+    $suiteErrXml = Write-XmlFixture '<testsuite tests="1" skipped="0" failures="0" errors="1"><testcase classname="example.Target" name="required"/></testsuite>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($suiteErrXml) } 'JAVA_TESTS_FAILED' 'jvm-test-evidence rejects suite-level errors'
+
+    $beforeMap = @{ $goodXml.FullName = $goodXml.LastWriteTimeUtc.Ticks }
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($goodXml) -Before $beforeMap } 'JAVA_TESTS_NOT_EXECUTED' 'jvm-test-evidence rejects stale unrefreshed report'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($goodXml, $otherXml) -Before $beforeMap -ExpectedTests @('example.Target#required') } 'JAVA_EXPECTED_TEST_MISSING' 'jvm-test-evidence ignores stale report when another report is fresh'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @() } 'JAVA_TESTS_NOT_EXECUTED' 'jvm-test-evidence rejects empty report collection'
+
+    $zeroCaseXml = Write-XmlFixture '<testsuite tests="0" skipped="0" failures="0" errors="0"/>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($zeroCaseXml) } 'JAVA_TESTS_NOT_EXECUTED' 'jvm-test-evidence rejects testsuite with zero testcases'
+
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($goodXml) -RequestedTestSelector 'NonExistentTest' } 'JAVA_TESTS_NOT_EXECUTED' 'jvm-test-evidence rejects typo -Test selector with 0 matches'
+
+    $paramXml = Write-XmlFixture '<testsuite tests="2" skipped="0" failures="0" errors="0"><testcase classname="example.Target$Nested" name="required(String)[1]"/><testcase classname="example.Target$Nested" name="required(String)[2]"/></testsuite>'
+    $evParam = Assert-JvmTestEvidence -ReportFiles @($paramXml) -ExpectedTests @('example.Target$Nested#required')
+    Assert-True ($evParam.Executed -eq 2) 'jvm-test-evidence supports JUnit 5 parameterized tests'
+
+    $partialSkipParam = Write-XmlFixture '<testsuite tests="2" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required(String)[1]"/><testcase classname="example.Target" name="required(String)[2]"><skipped/></testcase></testsuite>'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($partialSkipParam) -ExpectedTests @('example.Target#required') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects partially skipped parameterized method'
+
+    $manifestFile = Join-Path $evFixture 'expected.json'
+    [System.IO.File]::WriteAllBytes($manifestFile, $utf8NoBom.GetBytes('["example.Target$Nested#required","example.Target"]'))
+    Assert-True ((@(Read-ExpectedJvmTests -Path $manifestFile).Count) -eq 2) 'Read-ExpectedJvmTests parses valid manifest'
+    Assert-True ((@(Read-ExpectedJvmTests -Path '').Count) -eq 0) 'Read-ExpectedJvmTests returns empty for empty path'
+    foreach ($badJson in @('[]', '{}', '[1]', '["example.Target "]', '["example.Target#"]', 'not-json')) {
+        [System.IO.File]::WriteAllBytes($manifestFile, $utf8NoBom.GetBytes($badJson))
+        Assert-ThrowsCode { Read-ExpectedJvmTests -Path $manifestFile } 'JAVA_EXPECTATIONS_INVALID' "Read-ExpectedJvmTests rejects invalid payload: $badJson"
+    }
+
+    # =========================================================================
+    # 4. run-jvm-tests.ps1 单模块 Maven / 多模块嵌套 Maven / 拼错 -Test / Gradle 测试
+    # =========================================================================
+    # 4a. 单模块 Maven（含 <skipTests>true</skipTests>）
+    $singleMavenDir = Join-Path $tempRoot 'maven-single'
+    [System.IO.Directory]::CreateDirectory($singleMavenDir) | Out-Null
+    $singlePom = @'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId>
+  <artifactId>single-game</artifactId>
+  <version>1.0.0</version>
+  <properties>
+    <skipTests>true</skipTests>
+    <java.version>21</java.version>
+  </properties>
+</project>
+'@
+    [System.IO.File]::WriteAllBytes((Join-Path $singleMavenDir 'pom.xml'), $utf8NoBom.GetBytes($singlePom))
+
+    $mockMvnScript = Join-Path $tempRoot 'mock-mvn.ps1'
+    $mockMvnBody = @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
+$argsLog = Join-Path (Get-Location).Path 'mvn-args.log'
+[System.IO.File]::WriteAllText($argsLog, ($Rest -join "`n"))
+$joined = $Rest -join ' '
+if ($joined -match '-Dtest=NonExistentTest') {
+    Write-Output 'BUILD SUCCESS (0 tests matched)'
+    exit 0
+}
+if ($joined -match '-DmockMode=stale') {
+    Write-Output 'BUILD SUCCESS (did not refresh report)'
+    exit 0
+}
+$targetMod = ''
+for ($i = 0; $i -lt $Rest.Count; $i++) {
+    if ($Rest[$i] -eq '-pl' -and ($i + 1) -lt $Rest.Count) {
+        $targetMod = $Rest[$i + 1]
+    }
+}
+$reportDir = if ([string]::IsNullOrWhiteSpace($targetMod)) {
+    Join-Path (Get-Location).Path 'target/surefire-reports'
+} else {
+    Join-Path (Get-Location).Path "$targetMod/target/surefire-reports"
+}
+[System.IO.Directory]::CreateDirectory($reportDir) | Out-Null
+$cls = if ([string]::IsNullOrWhiteSpace($targetMod)) { 'org.example.SingleGameTest' } else { 'org.example.NestedGameTest' }
+$xml = "<testsuite tests=`"1`" skipped=`"0`" failures=`"0`" errors=`"0`"><testcase classname=`"$cls`" name=`"verifyMainFlow`"/></testsuite>"
+$xmlPath = Join-Path $reportDir "TEST-$cls.xml"
+[System.IO.File]::WriteAllText($xmlPath, $xml)
+Write-Output 'BUILD SUCCESS'
+exit 0
+'@
+    [System.IO.File]::WriteAllBytes($mockMvnScript, $utf8NoBom.GetBytes($mockMvnBody))
+
+    $mockMvnWrapper = if ([System.OperatingSystem]::IsWindows()) {
+        $w = Join-Path $tempRoot 'mock-mvn.cmd'
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText($w, "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockMvnScript`" %*`r`n")
+        $w
+    } else {
+        $w = Join-Path $tempRoot 'mock-mvn.sh'
+        [System.IO.File]::WriteAllBytes($w, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockMvnScript`" `"`$@`"`n"))
+        & chmod +x $w
+        $w
+    }
+
+    $rSingle = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper)
+    Assert-True ($rSingle.ExitCode -eq 0 -and $rSingle.Output -match 'JVM_TESTS_PASS: tool=maven executed=1') 'run-jvm-tests passes on single-module Maven' $rSingle.Output
+    $singleArgsLog = [System.IO.File]::ReadAllText((Join-Path $singleMavenDir 'mvn-args.log'))
+    Assert-True ($singleArgsLog -match '-DskipTests=false' -and $singleArgsLog -match '-Dmaven\.test\.skip=false') 'run-jvm-tests forces -DskipTests=false and -Dmaven.test.skip=false' $singleArgsLog
+    Assert-True ($singleArgsLog -match 'org\.apache\.maven\.plugins:maven-surefire-plugin:3\.5\.2:test') 'run-jvm-tests defaults to Surefire 3.5.2' $singleArgsLog
+
+    $rSurefireOverride = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper, '-SurefireVersion', '3.5.3')
+    $overrideArgsLog = [System.IO.File]::ReadAllText((Join-Path $singleMavenDir 'mvn-args.log'))
+    Assert-True ($rSurefireOverride.ExitCode -eq 0 -and $overrideArgsLog -match 'maven-surefire-plugin:3\.5\.3:test') 'run-jvm-tests supports -SurefireVersion override' $overrideArgsLog
+
+    $rStale = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper, '-ExtraArgs', '-DmockMode=stale')
+    Assert-True ($rStale.ExitCode -ne 0 -and $rStale.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests fails on stale unrefreshed XML report' $rStale.Output
+
+    $rTypo = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $singleMavenDir, '-MavenExecutable', $mockMvnWrapper, '-Test', 'NonExistentTest')
+    Assert-True ($rTypo.ExitCode -ne 0 -and $rTypo.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests fails on typo -Test NonExistentTest' $rTypo.Output
+
+    # 4b. 多模块嵌套 Maven reactor（含 <skipTests>true</skipTests>）
+    $multiMavenDir = Join-Path $tempRoot 'maven-multi'
+    [System.IO.Directory]::CreateDirectory((Join-Path $multiMavenDir 'services/game')) | Out-Null
+    $rootMultiPom = @'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId>
+  <artifactId>multi-game-parent</artifactId>
+  <packaging>pom</packaging>
+  <properties>
+    <skipTests>true</skipTests>
+  </properties>
+  <modules>
+    <module>services</module>
+  </modules>
+</project>
+'@
+    $midPom = @'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <artifactId>services</artifactId>
+  <packaging>pom</packaging>
+  <modules>
+    <module>game</module>
+  </modules>
+</project>
+'@
+    $leafPom = @'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <artifactId>game</artifactId>
+</project>
+'@
+    [System.IO.File]::WriteAllBytes((Join-Path $multiMavenDir 'pom.xml'), $utf8NoBom.GetBytes($rootMultiPom))
+    [System.IO.File]::WriteAllBytes((Join-Path $multiMavenDir 'services/pom.xml'), $utf8NoBom.GetBytes($midPom))
+    [System.IO.File]::WriteAllBytes((Join-Path $multiMavenDir 'services/game/pom.xml'), $utf8NoBom.GetBytes($leafPom))
+
+    $multiExpected = Join-Path $multiMavenDir 'expected-nested.json'
+    [System.IO.File]::WriteAllBytes($multiExpected, $utf8NoBom.GetBytes('["org.example.NestedGameTest#verifyMainFlow"]'))
+
+    $rMulti = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $multiMavenDir, '-Project', 'services/game', '-Test', 'NestedGameTest', '-ExpectedTestsFile', $multiExpected, '-MavenExecutable', $mockMvnWrapper)
+    $multiArgsLog = [System.IO.File]::ReadAllText((Join-Path $multiMavenDir 'mvn-args.log'))
+    Assert-True ($rMulti.ExitCode -eq 0 -and $rMulti.Output -match 'JVM_TESTS_PASS: tool=maven executed=1') 'run-jvm-tests passes on nested multi-module Maven reactor' $rMulti.Output
+    Assert-True ($multiArgsLog -match '-pl' -and $multiArgsLog -match 'services/game' -and $multiArgsLog -match '-am') 'run-jvm-tests passes -pl <module> -am for multi-module Maven' $multiArgsLog
+
+    $missingExpected = Join-Path $multiMavenDir 'expected-missing.json'
+    [System.IO.File]::WriteAllBytes($missingExpected, $utf8NoBom.GetBytes('["org.example.MissingClassTest"]'))
+    $rMultiMissing = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $multiMavenDir, '-Project', 'services/game', '-ExpectedTestsFile', $missingExpected, '-MavenExecutable', $mockMvnWrapper)
+    Assert-True ($rMultiMissing.ExitCode -ne 0 -and $rMultiMissing.Output -match 'JAVA_EXPECTED_TEST_MISSING') 'run-jvm-tests rejects missing class in ExpectedTestsFile' $rMultiMissing.Output
+
+    # 4c. Gradle 场景（gradlew + --rerun-tasks + 子模块）
+    $gradleDir = Join-Path $tempRoot 'gradle-game'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradleDir 'game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradleDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'gradle-game'`ninclude ':game'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradleDir 'build.gradle'), $utf8NoBom.GetBytes("plugins { id 'java' }`n"))
+
+    $mockGradlePs = Join-Path $gradleDir 'mock-gradle.ps1'
+    $mockGradleBody = @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
+$joined = $Rest -join ' '
+if ($joined -match '--version') {
+    Write-Output 'Gradle 8.10.2'
+    exit 0
+}
+[System.IO.File]::WriteAllText((Join-Path (Get-Location).Path 'gradle-args.log'), ($Rest -join "`n"))
+if ($joined -match 'NonExistentTest') {
+    Write-Output 'BUILD SUCCESSFUL (0 tests matched)'
+    exit 0
+}
+$resDir = Join-Path (Get-Location).Path 'game/build/test-results/test'
+[System.IO.Directory]::CreateDirectory($resDir) | Out-Null
+$xml = '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="org.example.GameGradleTest" name="verifyFlow()"/></testsuite>'
+[System.IO.File]::WriteAllText((Join-Path $resDir 'TEST-org.example.GameGradleTest.xml'), $xml)
+Write-Output 'BUILD SUCCESSFUL'
+exit 0
+'@
+    [System.IO.File]::WriteAllBytes($mockGradlePs, $utf8NoBom.GetBytes($mockGradleBody))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradleDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradleDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+
+    $rGradle = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'org.example.GameGradleTest#verifyFlow')
+    $gradleArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradleDir 'gradle-args.log'))
+    Assert-True ($rGradle.ExitCode -eq 0 -and $rGradle.Output -match 'JVM_TESTS_PASS: tool=gradle executed=1') 'run-jvm-tests passes on Gradle wrapper with subproject' $rGradle.Output
+    Assert-True ($gradleArgsLog -match ':game:test' -and $gradleArgsLog -match '--rerun-tasks' -and $gradleArgsLog -match '--tests' -and $gradleArgsLog -match 'org\.example\.GameGradleTest\.verifyFlow') 'run-jvm-tests passes --rerun-tasks and normalized --tests to Gradle' $gradleArgsLog
+
+    $rGradleTypo = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'NonExistentTest')
+    Assert-True ($rGradleTypo.ExitCode -ne 0 -and $rGradleTypo.Output -match 'JAVA_TESTS_NOT_EXECUTED') 'run-jvm-tests fails on Gradle typo -Test NonExistentTest' $rGradleTypo.Output
+
+    # =========================================================================
+    # 5. doctor-stack.ps1 JDK 匹配/不匹配与 Maven/Gradle 探测行为
+    # =========================================================================
+    $javacOut = (& javac -version 2>&1) | Out-String
+    $localJdkMajor = if ($javacOut -match 'javac\s+1\.(\d+)') { [int]$Matches[1] } elseif ($javacOut -match 'javac\s+(\d+)') { [int]$Matches[1] } else { 21 }
+    $mismatchJdkMajor = if ($localJdkMajor -eq 17) { 21 } else { 17 }
+
+    $docMatchMaven = Join-Path $tempRoot 'doctor-maven-match'
+    [System.IO.Directory]::CreateDirectory($docMatchMaven) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docMatchMaven 'pom.xml'), $utf8NoBom.GetBytes("<project xmlns=`"http://maven.apache.org/POM/4.0.0`"><properties><maven.compiler.release>$localJdkMajor</maven.compiler.release></properties></project>"))
+    $rDocOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchMaven)
+    Assert-True ($rDocOk.ExitCode -eq 0 -and $rDocOk.Output -match 'JDK Version Match') 'doctor-stack passes on matching Maven JDK release' $rDocOk.Output
+
+    $docMatchPlugin = Join-Path $tempRoot 'doctor-maven-plugin-release'
+    [System.IO.Directory]::CreateDirectory($docMatchPlugin) | Out-Null
+    $pluginPom = @"
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <release>$localJdkMajor</release>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+"@
+    [System.IO.File]::WriteAllBytes((Join-Path $docMatchPlugin 'pom.xml'), $utf8NoBom.GetBytes($pluginPom))
+    $rDocPlugin = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchPlugin)
+    Assert-True ($rDocPlugin.ExitCode -eq 0 -and $rDocPlugin.Output -match 'maven-compiler-plugin/release') 'doctor-stack parses maven-compiler-plugin <release>' $rDocPlugin.Output
+
+    $docMismatchMaven = Join-Path $tempRoot 'doctor-maven-mismatch'
+    [System.IO.Directory]::CreateDirectory($docMismatchMaven) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docMismatchMaven 'pom.xml'), $utf8NoBom.GetBytes("<project><properties><java.version>$mismatchJdkMajor</java.version></properties></project>"))
+    $rDocBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMismatchMaven)
+    Assert-True ($rDocBad.ExitCode -eq 1 -and $rDocBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails on mismatched Maven target JDK' $rDocBad.Output
+
+    $docGradleMatch = Join-Path $tempRoot 'doctor-gradle-match'
+    [System.IO.Directory]::CreateDirectory($docGradleMatch) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docGradleMatch 'build.gradle.kts'), $utf8NoBom.GetBytes("java { toolchain { languageVersion.set(JavaLanguageVersion.of($localJdkMajor)) } }`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $docGradleMatch 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $docGradleMatch 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rDocGradleOk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleMatch)
+    Assert-True ($rDocGradleOk.ExitCode -eq 0 -and $rDocGradleOk.Output -match 'Build Tool \(Gradle\)') 'doctor-stack passes on matching Gradle JDK and gradlew' $rDocGradleOk.Output
+
+    $docGradleBad = Join-Path $tempRoot 'doctor-gradle-mismatch'
+    [System.IO.Directory]::CreateDirectory($docGradleBad) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $docGradleBad 'build.gradle'), $utf8NoBom.GetBytes("sourceCompatibility = '$mismatchJdkMajor'`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $docGradleBad 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $docGradleBad 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rDocGradleBad = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docGradleBad)
+    Assert-True ($rDocGradleBad.ExitCode -eq 1 -and $rDocGradleBad.Output -match 'JDK_VERSION_MISMATCH') 'doctor-stack fails on mismatched Gradle target JDK' $rDocGradleBad.Output
+
+    $rDocInvalidHome = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $docMatchMaven) -EnvOverrides @{ JAVA_HOME = (Join-Path $tempRoot 'nonexistent-jdk') }
+    Assert-True ($rDocInvalidHome.ExitCode -eq 1 -and $rDocInvalidHome.Output -match 'JAVA_HOME_INVALID') 'doctor-stack fails on nonexistent JAVA_HOME' $rDocInvalidHome.Output
+
+    # =========================================================================
+    # 6. init-host.ps1（Team / Solo / 幂等 / 无构建文件 / L1 联动校验）
+    # =========================================================================
+    # 6a. Team 模式（多模块 Maven，无 .gitmodules）
+    $hostTeam = Join-Path $tempRoot 'host-team-maven'
+    [System.IO.Directory]::CreateDirectory($hostTeam) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostTeam 'pom.xml'), $utf8NoBom.GetBytes("<project xmlns=`"http://maven.apache.org/POM/4.0.0`"><artifactId>demo-game-server</artifactId><properties><java.version>21</java.version></properties><modules><module>core</module><module>game</module></modules></project>"))
+
+    $rTeam = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Team')
+    Assert-True ($rTeam.ExitCode -eq 0) 'init-host succeeds in Team mode' $rTeam.Output
+
+    $expectedCtxFiles = @(
+        'README.md',
+        'project-summary.md',
+        'coding-style.md',
+        'business-logic-pattern.md',
+        'project-tooling.md',
+        'defect-checkpoints.md',
+        'verification-commands.json',
+        'verification-inputs.json',
+        'project-policy.json'
+    )
+    foreach ($cf in $expectedCtxFiles) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $hostTeam ".ai-workspace/context/$cf") -PathType Leaf) "Team init-host generates .ai-workspace/context/$cf"
+    }
+    Assert-True (Test-Path -LiteralPath (Join-Path $hostTeam '.ai-specs/features') -PathType Container) 'Team init-host creates .ai-specs/features/'
+
+    $teamPolicy = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/project-policy.json')) | ConvertFrom-Json
+    Assert-True (
+        $teamPolicy.vcsDeliveryPolicy.collaborationMode -eq 'team-reviewed' -and
+        $teamPolicy.vcsDeliveryPolicy.hostCode -eq 'manual' -and
+        $teamPolicy.vcsDeliveryPolicy.aiWorkspace -eq 'auto-push' -and
+        $teamPolicy.vcsDeliveryPolicy.aiSpecs -eq 'auto-push'
+    ) 'Team project-policy.json sets exact team-reviewed VCS delivery policy'
+
+    $teamVcRaw = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/verification-commands.json'))
+    Assert-True ($teamVcRaw.Contains('./.ai-stack/scripts/run-jvm-tests.ps1')) 'verification-commands.json points to ./.ai-stack/scripts/run-jvm-tests.ps1'
+
+    $teamSummary = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/project-summary.md'))
+    Assert-True ($teamSummary -match 'anchors:pom\.xml' -and $teamSummary.Contains('core') -and $teamSummary.Contains('game')) 'Team project-summary.md records pom.xml anchor and discovered Maven modules'
+
+    $teamGitignore = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.gitignore'))
+    $teamIgnoreOk = $true
+    foreach ($entry in @('.ai-sop/', '.ai-workspace/', '.ai-specs/', '.ai-stack/', '.agents/', '.claude/', '.codex/', '.cursor/', '.github/hooks/ai-sop.json', '.pi/')) {
+        if (-not ($teamGitignore -match "(?m)^$([regex]::Escape($entry))$")) { $teamIgnoreOk = $false }
+    }
+    Assert-True $teamIgnoreOk 'Team .gitignore contains required ignore entries including .ai-sop/ when .gitmodules absent' $teamGitignore
+
+    # 幂等性验证：不传 -Force 保留人工修改；传 -Force 覆盖恢复
+    $readmeTarget = Join-Path $hostTeam '.ai-workspace/context/README.md'
+    [System.IO.File]::WriteAllBytes($readmeTarget, $utf8NoBom.GetBytes("<!-- context-meta owner:team expiresAt:2027-06 anchors:pom.xml -->`n# Custom User Edit`n"))
+    $rTeamIdem = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Team')
+    Assert-True ($rTeamIdem.ExitCode -eq 0 -and ([System.IO.File]::ReadAllText($readmeTarget)).Contains('Custom User Edit')) 'init-host preserves existing files without -Force'
+
+    $rTeamForce = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Team', '-Force')
+    Assert-True ($rTeamForce.ExitCode -eq 0 -and -not ([System.IO.File]::ReadAllText($readmeTarget)).Contains('Custom User Edit')) 'init-host overwrites existing files with -Force'
+
+    # 6b. Team 模式存在 .gitmodules 声明 .ai-sop 时不应忽略 .ai-sop/
+    $hostTeamSubmod = Join-Path $tempRoot 'host-team-submodule'
+    [System.IO.Directory]::CreateDirectory($hostTeamSubmod) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostTeamSubmod '.gitmodules'), $utf8NoBom.GetBytes("[submodule `".ai-sop`"]`n`tpath = .ai-sop`n`turl = https://example.invalid/agent-sop.git`n"))
+    $rTeamSub = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeamSubmod, '-CollaborationMode', 'Team')
+    $subGitignore = [System.IO.File]::ReadAllText((Join-Path $hostTeamSubmod '.gitignore'))
+    Assert-True ($rTeamSub.ExitCode -eq 0 -and -not ($subGitignore -match '(?m)^\.ai-sop/$')) 'Team .gitignore omits .ai-sop/ when declared in .gitmodules' $subGitignore
+    $noBuildReadme = [System.IO.File]::ReadAllText((Join-Path $hostTeamSubmod '.ai-workspace/context/README.md'))
+    Assert-True (-not $noBuildReadme.Contains('anchors:')) 'init-host omits dangling anchors when host has no build file' $noBuildReadme
+
+    # 6c. Solo 模式（Gradle 多模块）
+    $hostSolo = Join-Path $tempRoot 'host-solo-gradle'
+    [System.IO.Directory]::CreateDirectory($hostSolo) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostSolo 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'solo-game'`ninclude ':core', ':server'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $hostSolo 'build.gradle'), $utf8NoBom.GetBytes("plugins { id 'java' }`njava { toolchain { languageVersion = JavaLanguageVersion.of(21) } }`n"))
+
+    $rSolo = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostSolo, '-CollaborationMode', 'Solo')
+    Assert-True ($rSolo.ExitCode -eq 0) 'init-host succeeds in Solo mode on Gradle host' $rSolo.Output
+
+    $soloPolicy = [System.IO.File]::ReadAllText((Join-Path $hostSolo '.ai-workspace/context/project-policy.json')) | ConvertFrom-Json
+    Assert-True (
+        $soloPolicy.vcsDeliveryPolicy.collaborationMode -eq 'solo-unreviewed' -and
+        $soloPolicy.vcsDeliveryPolicy.hostCode -eq 'auto-push' -and
+        $soloPolicy.vcsDeliveryPolicy.aiWorkspace -eq 'shared-repo' -and
+        $soloPolicy.vcsDeliveryPolicy.aiSpecs -eq 'shared-repo'
+    ) 'Solo project-policy.json sets exact solo-unreviewed VCS delivery policy'
+
+    $soloGitignore = [System.IO.File]::ReadAllText((Join-Path $hostSolo '.gitignore'))
+    $soloTracksSpecs = (-not ($soloGitignore -match '(?m)^\.ai-specs/$')) -and (-not ($soloGitignore -match '(?m)^\.ai-workspace/$'))
+    $soloIgnoresRuntimeAndProj = $true
+    foreach ($entry in @('.ai-workspace/.runtime/', '.ai-specs/.runtime/', '.ai-sop/', '.ai-stack/', '.ai-sop-staging/', '.agents/', '.claude/', '.codex/', '.cursor/', '.github/hooks/ai-sop.json', '.pi/')) {
+        if (-not ($soloGitignore -match "(?m)^$([regex]::Escape($entry))$")) { $soloIgnoresRuntimeAndProj = $false }
+    }
+    Assert-True ($soloTracksSpecs -and $soloIgnoresRuntimeAndProj) 'Solo .gitignore tracks .ai-specs/ and ignores runtime, .ai-stack/, and IDE projections' $soloGitignore
+
+    # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
+    if ($null -ne $l1SopRoot) {
+        $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
+        foreach ($pair in @(@{ Name = 'Team'; Dir = $hostTeam }, @{ Name = 'Solo'; Dir = $hostSolo })) {
+            $stackTargetDir = Join-Path $pair.Dir '.ai-stack'
+            [System.IO.Directory]::CreateDirectory($stackTargetDir) | Out-Null
+            Copy-Item -LiteralPath $stackPolicyPath -Destination (Join-Path $stackTargetDir 'stack-policy.json') -Force
+
+            $rBase = Invoke-PwshScript -ScriptPath $checkBaseScript -Arguments @('-WorkspaceRoot', $pair.Dir, '-SkipVerify')
+            Assert-True ($rBase.ExitCode -eq 0) "L1 check-workspace-base.ps1 passes on $($pair.Name) host scaffold" $rBase.Output
+        }
+    }
+} finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Output ""
+Write-Output ("SUMMARY: passed={0} failed={1}" -f $script:Passed, $script:Failed)
+if ($script:Failed -gt 0) {
+    foreach ($f in $script:FailureMessages) {
+        [Console]::Error.WriteLine("FAILED: $f")
+    }
+    exit 1
+}
+exit 0

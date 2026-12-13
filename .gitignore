@@ -1,0 +1,12 @@
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Temporary & runtime files
+.runtime/
+*.tmp
+*.log

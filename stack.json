@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1.0",
+  "name": "agent-sop-java-game",
+  "displayName": "Java Game Server Stack Pack (.ai-stack)",
+  "targetStack": "java-game-server",
+  "version": "1.0.0",
+  "description": "Reusable Layer 2 engineering rules, dual-track acceptance methodology, JVM test execution gates, toolchain diagnostics, and host workspace scaffolding for Java game server projects.",
+  "requiredSopFeatures": [
+    "three-layer-policy-merge",
+    "stack-overlay-projections",
+    "stack-doctor-hook",
+    "stack-init-host-hook",
+    "single-hop-stack-rules"
+  ],
+  "entrypoints": {
+    "policy": "stack-policy.json",
+    "doctor": "scripts/doctor-stack.ps1",
+    "initHost": "scripts/init-host.ps1",
+    "testRunner": "scripts/run-jvm-tests.ps1",
+    "testEvidence": "scripts/jvm-test-evidence.ps1",
+    "selfTests": "scripts/tests/run-jvm-tests.tests.ps1"
+  },
+  "rules": [
+    "rules/coding-style-base.md",
+    "rules/architecture-principles.md",
+    "rules/defect-catalog.md"
+  ],
+  "skills": [
+    "skills/dual-track-acceptance/SKILL.md"
+  ],
+  "templates": {
+    "aiWorkspace": "templates/ai-workspace"
+  }
+}

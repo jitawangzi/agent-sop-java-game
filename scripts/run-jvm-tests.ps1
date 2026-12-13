@@ -1,0 +1,349 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+    通用 JVM（Maven 单/多模块 & Gradle）测试执行器与防假绿门禁。
+.DESCRIPTION
+    1. 自动识别单模块 Maven、多模块嵌套 Maven reactor 与 Gradle（优先使用 gradlew/gradlew.bat）；
+    2. Maven 模式强制破除 pom.xml 中的 <skipTests>true</skipTests>（传递 -DskipTests=false -Dmaven.test.skip=false），
+       默认使用 Surefire 3.5.2 并支持通过 -SurefireVersion 覆盖；
+    3. Gradle 模式强制传递 --rerun-tasks，避免 UP-TO-DATE / 缓存命中造成的假绿；
+    4. 构建前后快照报告时间戳，严格拒绝零执行、过期报告、跳过用例、清单缺失与拼错的 -Test 选择器。
+.PARAMETER WorkspaceRoot
+    宿主项目根目录；默认在 .ai-stack/scripts 下自动解析为宿主根，否则取当前工作目录。
+.PARAMETER BuildTool
+    构建工具选择：Auto（默认自动探测）、Maven 或 Gradle。
+.PARAMETER Project
+    可选子模块名（Maven 传给 -pl <module> -am；Gradle 映射为 :<module>:test）。
+.PARAMETER Test
+    可选测试选择器（Maven 传给 -Dtest=...；Gradle 拆分为 --tests ...）。
+.PARAMETER ExpectedTestsFile
+    可选 JSON 预期测试清单路径，逐项校验完整类名或完整类名#方法名在本轮真实执行且未跳过。
+.PARAMETER SurefireVersion
+    Maven Surefire 插件版本，默认 3.5.2。
+.PARAMETER MavenExecutable
+    Maven 可执行程序名或路径，默认 mvn。
+.PARAMETER GradleExecutable
+    可选 Gradle 可执行程序路径；省略时自动优先使用宿主根目录 gradlew.bat / gradlew，回退到 PATH 中的 gradle。
+.PARAMETER ExtraArgs
+    可选透传给 Maven 或 Gradle 的附加参数数组。
+#>
+[CmdletBinding()]
+param(
+    [string]$WorkspaceRoot = '',
+
+    [ValidateSet('Auto', 'Maven', 'Gradle')]
+    [string]$BuildTool = 'Auto',
+
+    [string]$Project = '',
+
+    [string]$Test = '',
+
+    [string]$ExpectedTestsFile = '',
+
+    [string]$SurefireVersion = '3.5.2',
+
+    [string]$MavenExecutable = 'mvn',
+
+    [string]$GradleExecutable = '',
+
+    [string[]]$ExtraArgs = @()
+)
+
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'jvm-test-evidence.ps1')
+
+function Resolve-JvmWorkspaceRoot {
+    param([string]$ExplicitRoot)
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitRoot)) {
+        return [System.IO.Path]::GetFullPath($ExplicitRoot)
+    }
+    $stackCandidate = Split-Path -Parent $PSScriptRoot
+    if ((Split-Path -Leaf $stackCandidate) -ieq '.ai-stack') {
+        return [System.IO.Path]::GetFullPath((Split-Path -Parent $stackCandidate))
+    }
+    return [System.IO.Path]::GetFullPath((Get-Location).Path)
+}
+
+function Resolve-JvmBuildTool {
+    param(
+        [string]$RootDir,
+        [string]$RequestedTool
+    )
+    if ($RequestedTool -ne 'Auto') {
+        return $RequestedTool
+    }
+    if (Test-Path -LiteralPath (Join-Path $RootDir 'pom.xml') -PathType Leaf) {
+        return 'Maven'
+    }
+    foreach ($marker in @('build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradlew.bat', 'gradlew')) {
+        if (Test-Path -LiteralPath (Join-Path $RootDir $marker) -PathType Leaf) {
+            return 'Gradle'
+        }
+    }
+    throw "JVM_BUILD_TOOL_NOT_FOUND: 在 '$RootDir' 未找到 pom.xml 或 Gradle 构建文件。"
+}
+
+function Get-MavenModuleDirectories {
+    param(
+        [string]$RootDir,
+        [string]$ExplicitProject
+    )
+    $visited = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+    $ordered = [System.Collections.Generic.List[string]]::new()
+
+    $normRoot = [System.IO.Path]::GetFullPath($RootDir)
+    [void]$visited.Add($normRoot)
+    $queue.Enqueue($normRoot)
+
+    # 显式 -Project 可能指向未在默认 profile 声明的子模块，一并纳入报告扫描范围。
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitProject)) {
+        foreach ($projToken in ($ExplicitProject -split ',')) {
+            $trimmed = $projToken.Trim().TrimStart(':')
+            if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('!')) { continue }
+            $projDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $trimmed))
+            if ((Test-Path -LiteralPath $projDir -PathType Container) -and $visited.Add($projDir)) {
+                $queue.Enqueue($projDir)
+            }
+        }
+    }
+
+    while ($queue.Count -gt 0) {
+        $dir = $queue.Dequeue()
+        $ordered.Add($dir)
+        $pomPath = Join-Path $dir 'pom.xml'
+        if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
+        try {
+            [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
+        } catch {
+            Write-Warning "无法解析 $pomPath 中的嵌套模块声明: $($_.Exception.Message)"
+            continue
+        }
+        $moduleNodes = $pom.SelectNodes('//*[local-name()="modules"]/*[local-name()="module"]')
+        foreach ($node in $moduleNodes) {
+            $relMod = ([string]$node.InnerText).Trim()
+            if ([string]::IsNullOrWhiteSpace($relMod)) { continue }
+            $childDir = [System.IO.Path]::GetFullPath((Join-Path $dir $relMod))
+            if ((Test-Path -LiteralPath $childDir -PathType Container) -and $visited.Add($childDir)) {
+                $queue.Enqueue($childDir)
+            }
+        }
+    }
+
+    return $ordered.ToArray()
+}
+
+function Get-MavenSurefireReports {
+    param([string[]]$ModuleDirs)
+    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    foreach ($dir in $ModuleDirs) {
+        $reportDir = Join-Path $dir 'target/surefire-reports'
+        if (Test-Path -LiteralPath $reportDir -PathType Container) {
+            foreach ($f in (Get-ChildItem -LiteralPath $reportDir -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)) {
+                $files.Add($f)
+            }
+        }
+    }
+    return $files.ToArray()
+}
+
+function Resolve-GradleExecutablePath {
+    param(
+        [string]$RootDir,
+        [string]$ExplicitExecutable
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitExecutable)) {
+        return $ExplicitExecutable
+    }
+    $wrapperNames = if ([System.OperatingSystem]::IsWindows()) {
+        @('gradlew.bat', 'gradlew')
+    } else {
+        @('gradlew', 'gradlew.bat')
+    }
+    foreach ($name in $wrapperNames) {
+        $candidate = Join-Path $RootDir $name
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    $cmd = Get-Command 'gradle' -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) {
+        return $cmd.Source
+    }
+    throw "GRADLE_EXECUTABLE_NOT_FOUND: 未在 '$RootDir' 找到 gradlew/gradlew.bat，且 PATH 中无 gradle。"
+}
+
+function Get-GradleSubprojectDirectories {
+    param(
+        [string]$RootDir,
+        [string]$ExplicitProject
+    )
+    $dirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $normRoot = [System.IO.Path]::GetFullPath($RootDir)
+    [void]$dirs.Add($normRoot)
+
+    foreach ($settingsName in @('settings.gradle', 'settings.gradle.kts')) {
+        $settingsPath = Join-Path $normRoot $settingsName
+        if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { continue }
+        $raw = [System.IO.File]::ReadAllText($settingsPath)
+        foreach ($m in [regex]::Matches($raw, '(?m)\binclude\s*\(?([^\r\n\)]+)\)?')) {
+            $argList = $m.Groups[1].Value
+            foreach ($tokenMatch in [regex]::Matches($argList, '[''"]([^''"]+)[''"]')) {
+                $subName = $tokenMatch.Groups[1].Value.Trim().TrimStart(':')
+                if ([string]::IsNullOrWhiteSpace($subName)) { continue }
+                $relPath = $subName -replace ':', [System.IO.Path]::DirectorySeparatorChar
+                $subDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+                if (Test-Path -LiteralPath $subDir -PathType Container) {
+                    [void]$dirs.Add($subDir)
+                }
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitProject)) {
+        foreach ($p in ($ExplicitProject -split ',')) {
+            $clean = $p.Trim().TrimStart(':')
+            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+            $relPath = $clean -replace ':', [System.IO.Path]::DirectorySeparatorChar
+            $subDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+            if (Test-Path -LiteralPath $subDir -PathType Container) {
+                [void]$dirs.Add($subDir)
+            }
+        }
+    }
+
+    return @($dirs)
+}
+
+function Get-GradleTestReports {
+    param([string[]]$ProjectDirs)
+    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dir in $ProjectDirs) {
+        $resultsRoot = Join-Path $dir 'build/test-results'
+        if (-not (Test-Path -LiteralPath $resultsRoot -PathType Container)) { continue }
+        foreach ($f in (Get-ChildItem -LiteralPath $resultsRoot -Recurse -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)) {
+            if ($seen.Add($f.FullName)) {
+                $files.Add($f)
+            }
+        }
+    }
+    return $files.ToArray()
+}
+
+$hostRoot = Resolve-JvmWorkspaceRoot -ExplicitRoot $WorkspaceRoot
+if (-not (Test-Path -LiteralPath $hostRoot -PathType Container)) {
+    throw "JVM_WORKSPACE_MISSING: 宿主目录不存在: $hostRoot"
+}
+
+$expectedTests = @(Read-ExpectedJvmTests -Path $ExpectedTestsFile)
+$tool = Resolve-JvmBuildTool -RootDir $hostRoot -RequestedTool $BuildTool
+
+if ($tool -eq 'Maven') {
+    $moduleDirs = @(Get-MavenModuleDirectories -RootDir $hostRoot -ExplicitProject $Project)
+    $before = @{}
+    foreach ($file in (Get-MavenSurefireReports -ModuleDirs $moduleDirs)) {
+        $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
+    }
+
+    $mavenArgs = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @(
+        '-B',
+        '-DskipTests=false',
+        '-Dmaven.test.skip=false',
+        '-Dsurefire.skip=false',
+        '-Dsurefire.skipExec=false',
+        '-Dsurefire.failIfNoSpecifiedTests=false',
+        '-DfailIfNoTests=false'
+    )) {
+        $mavenArgs.Add($a)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Project)) {
+        $mavenArgs.Add('-pl')
+        $mavenArgs.Add($Project)
+        $mavenArgs.Add('-am')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Test)) {
+        $mavenArgs.Add("-Dtest=$Test")
+    }
+    $mavenArgs.Add('test-compile')
+    $mavenArgs.Add("org.apache.maven.plugins:maven-surefire-plugin:${SurefireVersion}:test")
+    foreach ($extra in $ExtraArgs) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            $mavenArgs.Add($extra)
+        }
+    }
+
+    Push-Location $hostRoot
+    try {
+        & $MavenExecutable @mavenArgs
+        $exitCode = $LASTEXITCODE
+        if ($null -eq $exitCode) { $exitCode = 0 }
+        if ($exitCode -ne 0) {
+            exit $exitCode
+        }
+        $afterReports = @(Get-MavenSurefireReports -ModuleDirs $moduleDirs)
+        $evidence = Assert-JvmTestEvidence `
+            -ReportFiles $afterReports `
+            -Before $before `
+            -ExpectedTests $expectedTests `
+            -RequestedTestSelector $Test
+        Write-Output ("JVM_TESTS_PASS: tool=maven executed={0} reports={1} expected={2} surefire={3} selector={4} project={5}" -f `
+            $evidence.Executed, $evidence.Reports, $evidence.Expected, $SurefireVersion, $Test, $Project)
+    } finally {
+        Pop-Location
+    }
+} else {
+    $gradleCmd = Resolve-GradleExecutablePath -RootDir $hostRoot -ExplicitExecutable $GradleExecutable
+    $projectDirs = @(Get-GradleSubprojectDirectories -RootDir $hostRoot -ExplicitProject $Project)
+    $before = @{}
+    foreach ($file in (Get-GradleTestReports -ProjectDirs $projectDirs)) {
+        $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
+    }
+
+    $gradleArgs = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($Project)) {
+        foreach ($p in ($Project -split ',')) {
+            $clean = $p.Trim().TrimStart(':')
+            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+            $gradleArgs.Add(":${clean}:test")
+        }
+    } else {
+        $gradleArgs.Add('test')
+    }
+    $gradleArgs.Add('--rerun-tasks')
+    if (-not [string]::IsNullOrWhiteSpace($Test)) {
+        foreach ($rawToken in ($Test -split ',')) {
+            $token = $rawToken.Trim()
+            if ([string]::IsNullOrWhiteSpace($token)) { continue }
+            $gradleArgs.Add('--tests')
+            $gradleArgs.Add(($token -replace '#', '.'))
+        }
+    }
+    foreach ($extra in $ExtraArgs) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            $gradleArgs.Add($extra)
+        }
+    }
+
+    Push-Location $hostRoot
+    try {
+        & $gradleCmd @gradleArgs
+        $exitCode = $LASTEXITCODE
+        if ($null -eq $exitCode) { $exitCode = 0 }
+        if ($exitCode -ne 0) {
+            exit $exitCode
+        }
+        $afterReports = @(Get-GradleTestReports -ProjectDirs $projectDirs)
+        $evidence = Assert-JvmTestEvidence `
+            -ReportFiles $afterReports `
+            -Before $before `
+            -ExpectedTests $expectedTests `
+            -RequestedTestSelector $Test
+        Write-Output ("JVM_TESTS_PASS: tool=gradle executed={0} reports={1} expected={2} selector={3} project={4}" -f `
+            $evidence.Executed, $evidence.Reports, $evidence.Expected, $Test, $Project)
+    } finally {
+        Pop-Location
+    }
+}
