@@ -955,6 +955,9 @@ include(
     Assert-True ($rInitDualGradle.ExitCode -eq 0) 'init-host succeeds when both build.gradle and build.gradle.kts exist' $rInitDualGradle.Output
     $initDualGradleSummary = [System.IO.File]::ReadAllText((Join-Path $initDualGradleDir '.ai-workspace/context/project-summary.md'))
     Assert-True ($initDualGradleSummary -match 'JDK 21') 'init-host breaks outer Gradle loop after first resolved TargetJdk' $initDualGradleSummary
+    Assert-True ($initDualGradleSummary -match 'owner:solo') 'Solo mode init-host writes owner:solo in context-meta header' $initDualGradleSummary
+    $teamSummaryCheck = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/project-summary.md'))
+    Assert-True ($teamSummaryCheck -match 'owner:team') 'Team mode init-host writes owner:team in context-meta header' $teamSummaryCheck
 
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {

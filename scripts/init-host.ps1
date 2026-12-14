@@ -289,10 +289,11 @@ $contextDir = Join-Path $ws '.ai-workspace/context'
 # 2. 探测宿主项目元数据
 $meta = Get-HostProjectMetadata -RootDir $ws
 $expiresAt = ([DateTimeOffset]::UtcNow.AddMonths(6)).ToString('yyyy-MM')
+$metaOwner = if ($CollaborationMode -eq 'Solo') { 'solo' } else { 'team' }
 $contextMetaHeader = if ($meta.Anchors.Count -gt 0) {
-    "<!-- context-meta owner:team expiresAt:$expiresAt anchors:$($meta.Anchors -join ',') -->"
+    "<!-- context-meta owner:$metaOwner expiresAt:$expiresAt anchors:$($meta.Anchors -join ',') -->"
 } else {
-    "<!-- context-meta owner:team expiresAt:$expiresAt -->"
+    "<!-- context-meta owner:$metaOwner expiresAt:$expiresAt -->"
 }
 
 $modulesMarkdown = if ($meta.Modules.Count -gt 0) {
