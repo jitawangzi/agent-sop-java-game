@@ -183,7 +183,7 @@ function Get-HostProjectMetadata {
                     $node = $entry.Pom.SelectSingleNode($xp)
                     if ($null -eq $node) { continue }
                     $val = Resolve-InitMavenPropertyValue -Value ([string]$node.InnerText) -Properties $props
-                    if (-not [string]::IsNullOrWhiteSpace($val) -and $val -notmatch '^\$\{') {
+                    if ($val -match '^(?:1[._])?\d+(?:\.\d+)?$' -and $val -notmatch '^\$\{') {
                         $resolvedJdk = $val
                         break
                     }
@@ -228,6 +228,7 @@ function Get-HostProjectMetadata {
                     }
                 }
             }
+            $foundGradleJdk = $false
             foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
                 $bp = Join-Path $RootDir $bf
                 if (-not (Test-Path -LiteralPath $bp -PathType Leaf)) { continue }
@@ -242,9 +243,11 @@ function Get-HostProjectMetadata {
                     $jm = [regex]::Match($raw, $pat)
                     if ($jm.Success) {
                         $targetJdk = "JDK $($jm.Groups[1].Value)"
+                        $foundGradleJdk = $true
                         break
                     }
                 }
+                if ($foundGradleJdk) { break }
             }
         }
     }

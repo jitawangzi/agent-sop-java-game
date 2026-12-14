@@ -946,6 +946,16 @@ include(
     $initGradleTgtSummary = [System.IO.File]::ReadAllText((Join-Path $initGradleTargetDir '.ai-workspace/context/project-summary.md'))
     Assert-True ($initGradleTgtSummary -match 'JDK 17') 'init-host detects Gradle targetCompatibility as TargetJdk' $initGradleTgtSummary
 
+    # Dual Gradle build files: build.gradle result must not be overwritten by build.gradle.kts
+    $initDualGradleDir = Join-Path $tempRoot 'init-dual-gradle'
+    [System.IO.Directory]::CreateDirectory($initDualGradleDir) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $initDualGradleDir 'build.gradle'), $utf8NoBom.GetBytes("java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $initDualGradleDir 'build.gradle.kts'), $utf8NoBom.GetBytes("kotlin { jvmToolchain(17) }`n"))
+    $rInitDualGradle = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $initDualGradleDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitDualGradle.ExitCode -eq 0) 'init-host succeeds when both build.gradle and build.gradle.kts exist' $rInitDualGradle.Output
+    $initDualGradleSummary = [System.IO.File]::ReadAllText((Join-Path $initDualGradleDir '.ai-workspace/context/project-summary.md'))
+    Assert-True ($initDualGradleSummary -match 'JDK 21') 'init-host breaks outer Gradle loop after first resolved TargetJdk' $initDualGradleSummary
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
