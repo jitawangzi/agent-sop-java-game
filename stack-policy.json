@@ -28,7 +28,8 @@
     ],
     "structuralConfig": [
       "(?im)^\\+\\s*.*?\\b(?:serialVersionUID|@Transient|@JsonProperty|@JsonIgnore|@Column|@Table|@Document|@Field)\\b",
-      "(?im)^\\+\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>"
+      "(?im)^\\+\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
+      "(?im)^(?:\\+\\+\\+\\s+b/|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:csv|xml|json|xlsx|tsv|txt|bytes|bin)\\b"
     ],
     "custom": [
       {
@@ -48,8 +49,8 @@
       },
       {
         "trigger": "GAME_CONFIG_TABLE_CHANGE",
-        "pattern": "(?im)(?:^(?:\\+\\+\\+\\s+b/|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:csv|xml|json|xlsx|tsv|txt|bytes|bin)\\b|^\\+\\s*.*?\\b(?:Game|Item|Drop|Shop|Gift|Activity|Task|Quest|Skill|Buff|Monster|Hero|Level|Stage|Reward|Rank|Guild|Mail|Battle|Pay|Recharge)\\w*(?:Config|Cfg|Table|Data)(?:Manager|Loader|Registry|Repo)?\\b)",
-        "detail": "Detected static game configuration table or game-table loader change; verify full-table matrix coverage and missing-ID compatibility."
+        "pattern": "(?im)^\\+\\s*.*?\\b(?:Game|Item|Drop|Shop|Gift|Activity|Task|Quest|Skill|Buff|Monster|Hero|Level|Stage|Reward|Rank|Guild|Mail|Battle|Pay|Recharge)\\w*(?:Config|Cfg|Table|Data)(?:Manager|Loader|Registry|Repo)?\\b",
+        "detail": "Detected game-table loader/config-manager code change; verify full-table matrix coverage and missing-ID compatibility."
       }
     ]
   },

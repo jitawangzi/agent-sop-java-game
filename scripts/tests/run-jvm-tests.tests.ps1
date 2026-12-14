@@ -749,10 +749,64 @@ exit 0
     $soloGitignore = [System.IO.File]::ReadAllText((Join-Path $hostSolo '.gitignore'))
     $soloTracksSpecs = (-not ($soloGitignore -match '(?m)^\.ai-specs/$')) -and (-not ($soloGitignore -match '(?m)^\.ai-workspace/$'))
     $soloIgnoresRuntimeAndProj = $true
-    foreach ($entry in @('.ai-workspace/.runtime/', '.ai-specs/.runtime/', '.ai-sop/', '.ai-stack/', '.ai-sop-staging/', '.agents/', '.claude/', '.codex/', '.cursor/', '.github/hooks/ai-sop.json', '.pi/')) {
+    foreach ($entry in @('.ai-workspace/.runtime/', '.ai-workspace/.artifacts/', '.ai-workspace/.external/', '.ai-workspace/trusted-siblings.json', '.ai-workspace/trusted-siblings.local.json', '.ai-workspace/studio-whole-review/', '.ai-specs/.runtime/', '.ai-sop/', '.ai-stack/', '.ai-sop-staging/', '.agents/', '.claude/', '.codex/', '.cursor/', '.github/hooks/ai-sop.json', '.github/hook-wrapper.ps1', '.pi/')) {
         if (-not ($soloGitignore -match "(?m)^$([regex]::Escape($entry))$")) { $soloIgnoresRuntimeAndProj = $false }
     }
-    Assert-True ($soloTracksSpecs -and $soloIgnoresRuntimeAndProj) 'Solo .gitignore tracks .ai-specs/ and ignores runtime, .ai-stack/, and IDE projections' $soloGitignore
+    Assert-True ($soloTracksSpecs -and $soloIgnoresRuntimeAndProj) 'Solo .gitignore tracks .ai-specs/ and ignores runtime, .ai-stack/, hook-wrapper, and IDE projections' $soloGitignore
+    Assert-True (Test-Path -LiteralPath (Join-Path $hostSolo '.ai-workspace/.gitignore') -PathType Leaf) 'Solo mode also generates .ai-workspace/.gitignore'
+    Assert-True (Test-Path -LiteralPath (Join-Path $hostSolo '.ai-specs/.gitignore') -PathType Leaf) 'Solo mode also generates .ai-specs/.gitignore'
+    $soloWsGi = [System.IO.File]::ReadAllText((Join-Path $hostSolo '.ai-workspace/.gitignore'))
+    Assert-True ($soloWsGi -match '(?m)^/trusted-siblings\.json$') '.ai-workspace/.gitignore template ignores /trusted-siblings.json' $soloWsGi
+
+    # 6c2. mvnw.bat-only host + trailing-slash root .gitignore dedup
+    $hostMvnwBat = Join-Path $tempRoot 'host-mvnw-bat-only'
+    [System.IO.Directory]::CreateDirectory($hostMvnwBat) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMvnwBat 'pom.xml'), $utf8NoBom.GetBytes('<project><artifactId>bat-game</artifactId><properties><java.version>21</java.version></properties></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMvnwBat 'mvnw.bat'), $utf8NoBom.GetBytes("@echo off`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMvnwBat '.gitignore'), $utf8NoBom.GetBytes(".ai-workspace`n.claude`n"))
+    $rBatInit = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostMvnwBat, '-CollaborationMode', 'Team')
+    $batVcText = [System.IO.File]::ReadAllText((Join-Path $hostMvnwBat '.ai-workspace/context/verification-commands.json'))
+    $batGiText = [System.IO.File]::ReadAllText((Join-Path $hostMvnwBat '.gitignore'))
+    Assert-True ($rBatInit.ExitCode -eq 0 -and $batVcText -match '\./mvnw\.bat') 'init-host supports mvnw.bat-only Maven wrapper' $batVcText
+    Assert-True (($batGiText -notmatch '(?m)^\.ai-workspace/$') -and ($batGiText -notmatch '(?m)^\.claude/$') -and ($batGiText -match '(?m)^\.github/hook-wrapper\.ps1$')) 'init-host deduplicates trailing slash entries and ignores .github/hook-wrapper.ps1' $batGiText
+
+    # 6c3. Test-MavenPomDeclaresSurefire precision (profile / pluginManagement / 2.x vs 3.x)
+    $runnerSource = [System.IO.File]::ReadAllText($runnerScript)
+    $sfMatch = [regex]::Match($runnerSource, '(?ms)function Test-MavenPomDeclaresSurefire\s*\{.*?\n\}')
+    Assert-True $sfMatch.Success 'Located Test-MavenPomDeclaresSurefire helper in run-jvm-tests.ps1'
+    if ($sfMatch.Success) {
+        . ([scriptblock]::Create($sfMatch.Value))
+        $pomProfileDir = Join-Path $tempRoot 'pom-profile-sf'
+        [System.IO.Directory]::CreateDirectory($pomProfileDir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomProfileDir 'pom.xml'), $utf8NoBom.GetBytes('<project><profiles><profile><id>ci</id><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></build></profile></profiles></project>'))
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomProfileDir))) 'Surefire only inside <profiles> must not skip fallback'
+
+        $pomPmNoVerDir = Join-Path $tempRoot 'pom-pm-nover-sf'
+        [System.IO.Directory]::CreateDirectory($pomPmNoVerDir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomPmNoVerDir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><pluginManagement><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></pluginManagement></build></project>'))
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomPmNoVerDir))) 'Surefire in <pluginManagement> without version must not skip fallback'
+
+        $pomV2Dir = Join-Path $tempRoot 'pom-v2-sf'
+        [System.IO.Directory]::CreateDirectory($pomV2Dir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomV2Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>2.22.2</version></plugin></plugins></build></project>'))
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomV2Dir))) 'Surefire 2.x must fall back to JUnit-5-capable 3.5.2'
+
+        $pomV3Dir = Join-Path $tempRoot 'pom-v3-sf'
+        [System.IO.Directory]::CreateDirectory($pomV3Dir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build></project>'))
+        Assert-True (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomV3Dir)) 'Active <build>/<plugins> Surefire 3.x must be respected'
+    }
+
+    # 6c4. stack-policy.json structuralConfig matches .csv/.json/.tsv/.txt under gamedata/tables/configs/excel
+    $spObj = [System.IO.File]::ReadAllText($stackPolicyPath) | ConvertFrom-Json
+    $csvMatched = $false
+    foreach ($pat in @($spObj.riskPatterns.structuralConfig)) {
+        if ("+++ b/gamedata/shop_table.csv" -match $pat -and "+++ b/configs/item.json" -match $pat -and "+++ b/tables/drop.tsv" -match $pat) {
+            $csvMatched = $true
+            break
+        }
+    }
+    Assert-True $csvMatched 'stack-policy.json structuralConfig matches text game config tables (.csv/.json/.tsv)'
 
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {

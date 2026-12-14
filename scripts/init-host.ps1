@@ -68,11 +68,21 @@ function Get-HostProjectMetadata {
     $anchors = [System.Collections.Generic.List[string]]::new()
     $usesGradleWrapper = $false
     $usesMavenWrapper = $false
+    $mavenWindowsWrapper = ''
 
     $pomPath = Join-Path $RootDir 'pom.xml'
     if (Test-Path -LiteralPath $pomPath -PathType Leaf) {
         $buildTool = 'Maven'
-        $usesMavenWrapper = (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.cmd') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw') -PathType Leaf)
+        if (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.cmd') -PathType Leaf) {
+            $usesMavenWrapper = $true
+            $mavenWindowsWrapper = './mvnw.cmd'
+        } elseif (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw.bat') -PathType Leaf) {
+            $usesMavenWrapper = $true
+            $mavenWindowsWrapper = './mvnw.bat'
+        } elseif (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw') -PathType Leaf) {
+            $usesMavenWrapper = $true
+            $mavenWindowsWrapper = './mvnw'
+        }
         $anchors.Add('pom.xml')
         try {
             [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
@@ -165,13 +175,14 @@ function Get-HostProjectMetadata {
     }
 
     return [pscustomobject]@{
-        ProjectName       = $projectName
-        BuildTool         = $buildTool
-        TargetJdk         = $targetJdk
-        Modules           = $modules.ToArray()
-        Anchors           = $anchors.ToArray()
-        UsesGradleWrapper = $usesGradleWrapper
-        UsesMavenWrapper  = $usesMavenWrapper
+        ProjectName         = $projectName
+        BuildTool           = $buildTool
+        TargetJdk           = $targetJdk
+        Modules             = $modules.ToArray()
+        Anchors             = $anchors.ToArray()
+        UsesGradleWrapper   = $usesGradleWrapper
+        UsesMavenWrapper    = $usesMavenWrapper
+        MavenWindowsWrapper = $mavenWindowsWrapper
     }
 }
 
@@ -291,8 +302,9 @@ if ($meta.BuildTool -eq 'Gradle') {
     $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
     $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
 } elseif ($meta.BuildTool -eq 'Maven' -and $meta.UsesMavenWrapper) {
-    $compileCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { './mvnw.cmd' } else { './mvnw' }; & `$m -B '-DskipTests' compile; exit `$LASTEXITCODE"
-    $compileTestsCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { './mvnw.cmd' } else { './mvnw' }; & `$m -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
+    $winMvnw = if (-not [string]::IsNullOrWhiteSpace($meta.MavenWindowsWrapper)) { $meta.MavenWindowsWrapper } else { './mvnw.cmd' }
+    $compileCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnw' } } else { './mvnw' }; & `$m -B '-DskipTests' compile; exit `$LASTEXITCODE"
+    $compileTestsCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnw' } } else { './mvnw' }; & `$m -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
     $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
     $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
 }
@@ -308,16 +320,25 @@ if (Write-Utf8LfFile -Path $viPath -Content $viTemplate -Overwrite:$Force) {
     $createdFiles.Add('.ai-workspace/context/verification-inputs.json')
 }
 
-# 6b. Team 模式下幂等生成默认 .ai-workspace/.gitignore（便于独立 ai-workspace.git 开箱忽略运行产物）
-if ($CollaborationMode -eq 'Team') {
-    $wsGitignoreTpl = Join-Path $stackRoot 'templates/ai-workspace/.gitignore'
-    if (Test-Path -LiteralPath $wsGitignoreTpl -PathType Leaf) {
-        $wsGitignorePath = Join-Path $ws '.ai-workspace/.gitignore'
-        $wsGitignoreContent = [System.IO.File]::ReadAllText($wsGitignoreTpl)
-        if (Write-Utf8LfFile -Path $wsGitignorePath -Content $wsGitignoreContent -Overwrite:$Force) {
-            $createdFiles.Add('.ai-workspace/.gitignore')
-        }
+# 6b. 幂等生成默认 .ai-workspace/.gitignore 与 .ai-specs/.gitignore（Team 与 Solo 均忽略本地运行与锁产物）
+$wsGitignoreTpl = Join-Path $stackRoot 'templates/ai-workspace/.gitignore'
+if (Test-Path -LiteralPath $wsGitignoreTpl -PathType Leaf) {
+    $wsGitignorePath = Join-Path $ws '.ai-workspace/.gitignore'
+    $wsGitignoreContent = [System.IO.File]::ReadAllText($wsGitignoreTpl)
+    if (Write-Utf8LfFile -Path $wsGitignorePath -Content $wsGitignoreContent -Overwrite:$Force) {
+        $createdFiles.Add('.ai-workspace/.gitignore')
     }
+}
+$specsGitignorePath = Join-Path $ws '.ai-specs/.gitignore'
+$specsGitignoreContent = @(
+    '# AI SOP specs runtime & lock files',
+    '/.runtime/',
+    '*.lock',
+    '.workflow-mutation.lock',
+    '*.tmp'
+) -join "`n"
+if (Write-Utf8LfFile -Path $specsGitignorePath -Content $specsGitignoreContent -Overwrite:$Force) {
+    $createdFiles.Add('.ai-specs/.gitignore')
 }
 
 # 7. 幂等更新根 .gitignore
@@ -338,6 +359,11 @@ $requiredIgnoreEntries = if ($CollaborationMode -eq 'Solo') {
     }
     foreach ($entry in @(
         '.ai-workspace/.runtime/',
+        '.ai-workspace/.artifacts/',
+        '.ai-workspace/.external/',
+        '.ai-workspace/trusted-siblings.json',
+        '.ai-workspace/trusted-siblings.local.json',
+        '.ai-workspace/studio-whole-review/',
         '.ai-specs/.runtime/',
         '.ai-stack/',
         '.ai-sop-staging/',
@@ -346,6 +372,7 @@ $requiredIgnoreEntries = if ($CollaborationMode -eq 'Solo') {
         '.codex/',
         '.cursor/',
         '.github/hooks/ai-sop.json',
+        '.github/hook-wrapper.ps1',
         '.pi/'
     )) {
         $soloEntries.Add($entry)
@@ -368,6 +395,7 @@ $requiredIgnoreEntries = if ($CollaborationMode -eq 'Solo') {
         '.codex/',
         '.cursor/',
         '.github/hooks/ai-sop.json',
+        '.github/hook-wrapper.ps1',
         '.pi/'
     )) {
         $teamEntries.Add($entry)
@@ -382,11 +410,14 @@ $existingLines = if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
 }
 $existingSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($line in $existingLines) {
-    [void]$existingSet.Add($line.Trim())
+    $trimmed = $line.Trim()
+    if (-not [string]::IsNullOrEmpty($trimmed)) {
+        [void]$existingSet.Add($trimmed.TrimEnd('/'))
+    }
 }
 $missingEntries = [System.Collections.Generic.List[string]]::new()
 foreach ($entry in $requiredIgnoreEntries) {
-    if (-not $existingSet.Contains($entry)) {
+    if (-not $existingSet.Contains($entry.TrimEnd('/'))) {
         $missingEntries.Add($entry)
     }
 }

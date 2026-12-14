@@ -3,4 +3,7 @@
 /.artifacts/
 /.external/
 /studio-whole-review/
+/trusted-siblings.json
 *.local.json
+*.log
+*.tmp

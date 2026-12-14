@@ -168,9 +168,41 @@ function Test-MavenPomDeclaresSurefire {
         if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
         try {
             [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
-            $nodes = $pom.SelectNodes('//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]')
-            if ($null -ne $nodes -and $nodes.Count -gt 0) {
-                return $true
+            $props = @{}
+            foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
+                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+            }
+            # Check active <build>/<plugins> first, then <build>/<pluginManagement>/<plugins>.
+            # Do NOT match unactivated <profiles> or legacy Surefire 2.x (which cannot execute JUnit 5).
+            $pluginQueries = @(
+                @{ XPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'; RequireVersion = $false },
+                @{ XPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'; RequireVersion = $true }
+            )
+            foreach ($q in $pluginQueries) {
+                $nodes = $pom.SelectNodes($q.XPath)
+                if ($null -eq $nodes -or $nodes.Count -eq 0) { continue }
+                foreach ($node in $nodes) {
+                    $verNode = $node.SelectSingleNode('*[local-name()="version"]')
+                    $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
+                    if ($verText -match '^\$\{([^}]+)\}$' -and $props.ContainsKey($Matches[1])) {
+                        $verText = $props[$Matches[1]]
+                    }
+                    if ([string]::IsNullOrWhiteSpace($verText)) {
+                        if ($q.RequireVersion) { continue }
+                        # Active <build>/<plugins> entry without explicit version: defer to Maven/parent POM.
+                        return $true
+                    }
+                    if ($verText -match '^(\d+)(?:\.|$)') {
+                        $major = [int]$Matches[1]
+                        if ($major -ge 3) {
+                            return $true
+                        }
+                        # Explicit Surefire 2.x cannot run JUnit 5 cleanly; fall back to 3.5.2.
+                        continue
+                    }
+                    # Unresolved property expression in version: assume host/parent manages it.
+                    return $true
+                }
             }
         } catch {
             continue
