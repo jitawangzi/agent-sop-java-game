@@ -19,7 +19,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$ws = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+$ws = [System.IO.Path]::GetFullPath($WorkspaceRoot, (Get-Location).Path)
+if (-not (Test-Path -LiteralPath $ws -PathType Container)) {
+    Write-Output "[FAIL] Workspace              WORKSPACE_MISSING: directory does not exist ($ws)"
+    exit 1
+}
 $results = [System.Collections.Generic.List[pscustomobject]]::new()
 
 function Add-StackCheck {
@@ -158,7 +162,7 @@ function Get-HostTargetJdkInfo {
     foreach ($gradleFile in @('build.gradle', 'build.gradle.kts')) {
         $gradlePath = Join-Path $RootDir $gradleFile
         if (-not (Test-Path -LiteralPath $gradlePath -PathType Leaf)) { continue }
-        $raw = [regex]::Replace([System.IO.File]::ReadAllText($gradlePath), '(?s)/\*.*?\*/|//[^\r\n]*', '')
+        $raw = [regex]::Replace([System.IO.File]::ReadAllText($gradlePath), '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
         $patterns = @(
             @{ Source = "${gradleFile}:JavaLanguageVersion.of"; Regex = 'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)' },
             @{ Source = "${gradleFile}:jvmToolchain";           Regex = 'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)' },

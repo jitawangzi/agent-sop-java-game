@@ -26,7 +26,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-$ws = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+$ws = [System.IO.Path]::GetFullPath($WorkspaceRoot, (Get-Location).Path)
 if (-not (Test-Path -LiteralPath $ws -PathType Container)) {
     throw "INIT_HOST_WORKSPACE_MISSING: workspace directory does not exist: $ws"
 }
@@ -56,6 +56,34 @@ function Write-Utf8LfFile {
     }
     [System.IO.File]::WriteAllBytes($Path, $utf8NoBom.GetBytes($lf))
     return $true
+}
+
+function Remove-GradleComments {
+    param([string]$Text)
+    # String-preserving single-pass replacement so URLs and Ant globs inside quotes are never stripped.
+    return [regex]::Replace($Text, '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
+}
+
+function Get-GradleIncludedModules {
+    param([string]$SettingsText)
+    $clean = Remove-GradleComments -Text $SettingsText
+    $found = [System.Collections.Generic.List[string]]::new()
+    $argLists = [System.Collections.Generic.List[string]]::new()
+    foreach ($m in [regex]::Matches($clean, '(?s)\binclude\s*\(([^)]+)\)')) {
+        $argLists.Add($m.Groups[1].Value)
+    }
+    foreach ($m in [regex]::Matches($clean, '(?m)\binclude(?!\s*\()\s+((?:[^\r\n]*,\s*\r?\n\s*)*[^\r\n]+)')) {
+        $argLists.Add($m.Groups[1].Value)
+    }
+    foreach ($argList in $argLists) {
+        foreach ($tok in [regex]::Matches($argList, '[''"]([^''"]+)[''"]')) {
+            $sub = $tok.Groups[1].Value.Trim().TrimStart(':')
+            if (-not [string]::IsNullOrWhiteSpace($sub) -and -not $found.Contains($sub)) {
+                $found.Add($sub)
+            }
+        }
+    }
+    return $found.ToArray()
 }
 
 function Get-HostProjectMetadata {
@@ -147,29 +175,19 @@ function Get-HostProjectMetadata {
                 $sp = Join-Path $RootDir $sf
                 if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) { continue }
                 $raw = [System.IO.File]::ReadAllText($sp)
-                $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/|//[^\r\n]*', '')
+                $noComments = Remove-GradleComments -Text $raw
                 $rn = [regex]::Match($noComments, '(?m)rootProject\.name\s*=\s*[''"]([^''"]+)[''"]')
                 if ($rn.Success) { $projectName = $rn.Groups[1].Value.Trim() }
-                $incArgLists = [System.Collections.Generic.List[string]]::new()
-                foreach ($inc in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
-                    $incArgLists.Add($inc.Groups[1].Value)
-                }
-                foreach ($inc in [regex]::Matches($noComments, '(?m)\binclude(?!\s*\()\s+((?:[^\r\n]*,\s*\r?\n\s*)*[^\r\n]+)')) {
-                    $incArgLists.Add($inc.Groups[1].Value)
-                }
-                foreach ($incArgs in $incArgLists) {
-                    foreach ($tok in [regex]::Matches($incArgs, '[''"]([^''"]+)[''"]')) {
-                        $m = $tok.Groups[1].Value.Trim().TrimStart(':')
-                        if (-not [string]::IsNullOrWhiteSpace($m) -and -not $modules.Contains($m)) {
-                            $modules.Add($m)
-                        }
+                foreach ($m in (Get-GradleIncludedModules -SettingsText $raw)) {
+                    if (-not $modules.Contains($m)) {
+                        $modules.Add($m)
                     }
                 }
             }
             foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
                 $bp = Join-Path $RootDir $bf
                 if (-not (Test-Path -LiteralPath $bp -PathType Leaf)) { continue }
-                $raw = [regex]::Replace([System.IO.File]::ReadAllText($bp), '(?s)/\*.*?\*/|//[^\r\n]*', '')
+                $raw = Remove-GradleComments -Text ([System.IO.File]::ReadAllText($bp))
                 foreach ($pat in @(
                     'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)',
                     'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)',
@@ -214,34 +232,7 @@ function Render-TemplateContent {
     return $text
 }
 
-function Remove-GradleComments {
-    param([string]$Text)
-    # Single-pass replacement so // ... /* does not accidentally swallow subsequent lines as a block comment.
-    return [regex]::Replace($Text, '(?s)/\*.*?\*/|//[^\r\n]*', '')
-}
-
-function Get-GradleIncludedModules {
-    param([string]$SettingsText)
-    $clean = Remove-GradleComments -Text $SettingsText
-    $found = [System.Collections.Generic.List[string]]::new()
-    $argLists = [System.Collections.Generic.List[string]]::new()
-    foreach ($m in [regex]::Matches($clean, '(?s)\binclude\s*\(([^)]+)\)')) {
-        $argLists.Add($m.Groups[1].Value)
-    }
-    # Support both single-line and Groovy multiline paren-less include ':core',\n ':game'
-    foreach ($m in [regex]::Matches($clean, '(?m)\binclude(?!\s*\()\s+((?:[^\r\n]*,\s*\r?\n\s*)*[^\r\n]+)')) {
-        $argLists.Add($m.Groups[1].Value)
-    }
-    foreach ($argList in $argLists) {
-        foreach ($tok in [regex]::Matches($argList, '[''"]([^''"]+)[''"]')) {
-            $sub = $tok.Groups[1].Value.Trim().TrimStart(':')
-            if (-not [string]::IsNullOrWhiteSpace($sub) -and -not $found.Contains($sub)) {
-                $found.Add($sub)
-            }
-        }
-    }
-    return $found.ToArray()
-}
+# 1. 创建目标目录
 $specsFeaturesDir = Join-Path $ws '.ai-specs/features'
 $contextDir = Join-Path $ws '.ai-workspace/context'
 [System.IO.Directory]::CreateDirectory($specsFeaturesDir) | Out-Null

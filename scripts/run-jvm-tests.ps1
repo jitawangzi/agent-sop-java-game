@@ -198,7 +198,9 @@ function Get-MavenSurefireScopeDirectories {
         if ([string]::IsNullOrWhiteSpace($rawTok) -or $rawTok.StartsWith('!')) { continue }
         $projDir = $null
         $trimmed = $rawTok.TrimStart(':')
-        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and -not $trimmed.Contains(':')) {
+        if ($rawTok.StartsWith(':') -and $artifactMap.ContainsKey($rawTok)) {
+            $projDir = $artifactMap[$rawTok]
+        } elseif (-not [string]::IsNullOrWhiteSpace($trimmed) -and -not $trimmed.Contains(':')) {
             $candDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $trimmed))
             if (Test-Path -LiteralPath $candDir -PathType Container) { $projDir = $candDir }
         }
@@ -249,7 +251,7 @@ function Test-MavenPomDeclaresSurefire {
                     if (Test-Path -LiteralPath $cand -PathType Leaf) { $parentPomPath = $cand }
                 }
             }
-            $entry = [pscustomobject]@{ Path = $normP; Dir = (Split-Path -Parent $normP); Pom = $pom; Props = $props; Packaging = $packaging; ParentPomPath = $parentPomPath }
+            $entry = [pscustomobject]@{ Path = $normP; Dir = (Split-Path -Parent $normP); Pom = $pom; Props = $props; Packaging = $packaging; HasParent = ($null -ne $parentNode); ParentPomPath = $parentPomPath }
             $pomCache[$normP] = $entry
             return $entry
         } catch {
@@ -295,8 +297,9 @@ function Test-MavenPomDeclaresSurefire {
             $chain.Add($curEntry)
             if (-not [string]::IsNullOrWhiteSpace($curEntry.ParentPomPath)) {
                 $curEntry = & $loadPomEntry $curEntry.ParentPomPath
-            } else {
+            } elseif (-not $curEntry.HasParent) {
                 # Synthetic fixtures without <parent> tag: check immediate parent dir if it was passed in ModuleDirs
+                # (Do NOT fall back when <parent> is declared with empty <relativePath/> targeting an external parent POM.)
                 $parentDir = Split-Path -Parent $curEntry.Dir
                 $fallbackParent = $null
                 if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
@@ -308,6 +311,8 @@ function Test-MavenPomDeclaresSurefire {
                     }
                 }
                 $curEntry = $fallbackParent
+            } else {
+                $curEntry = $null
             }
         }
 
@@ -355,10 +360,7 @@ function Test-MavenPomDeclaresSurefire {
         if ([string]::IsNullOrWhiteSpace($effectiveVer)) {
             return $false
         }
-        if ($effectiveVer -match '^(\d+)(?:\.|$)') {
-            if ([int]$Matches[1] -lt 3) { return $false }
-        } elseif ($effectiveVer -match '^\$\{') {
-            # Unresolved property expression: fail-safe to fallback 3.5.2 rather than assuming >= 3.
+        if ($effectiveVer -match '\$\{' -or $effectiveVer -notmatch '^(\d+)(?:\.|-|$)' -or [int]$Matches[1] -lt 3) {
             return $false
         }
     }
@@ -419,8 +421,8 @@ function Get-GradleSubprojectDirectories {
         $settingsPath = Join-Path $normRoot $settingsName
         if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { continue }
         $raw = [System.IO.File]::ReadAllText($settingsPath)
-        # Single-pass strip of /* ... */ and // ... comments before parsing include statements.
-        $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/|//[^\r\n]*', '')
+        # String-preserving single-pass strip of /* ... */ and // ... comments (preserves URLs & Ant globs in quotes).
+        $noComments = [regex]::Replace($raw, '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
         $argLists = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
             $argLists.Add($m.Groups[1].Value)

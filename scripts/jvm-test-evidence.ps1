@@ -20,12 +20,13 @@ function Read-ExpectedJvmTests {
     if ([string]::IsNullOrWhiteSpace($Path)) {
         return
     }
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    $resolvedPath = [System.IO.Path]::GetFullPath($Path, (Get-Location).Path)
+    if (-not (Test-Path -LiteralPath $resolvedPath -PathType Leaf)) {
         throw "JAVA_EXPECTATIONS_INVALID: 目标清单文件不存在: $Path"
     }
 
     try {
-        $items = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Path)) -NoEnumerate
+        $items = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($resolvedPath)) -NoEnumerate
     } catch {
         throw "JAVA_EXPECTATIONS_INVALID: 目标清单 JSON 解析失败 ($Path): $($_.Exception.Message)"
     }
