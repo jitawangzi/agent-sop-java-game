@@ -86,6 +86,22 @@ function Get-GradleIncludedModules {
     return $found.ToArray()
 }
 
+function Resolve-InitMavenPropertyValue {
+    param([string]$Value, [hashtable]$Properties)
+    $current = ([string]$Value).Trim()
+    for ($depth = 0; $depth -lt 10; $depth++) {
+        if ($current -match '^\$\{([^}]+)\}$') {
+            $key = $Matches[1]
+            if ($Properties.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Properties[$key])) {
+                $current = ([string]$Properties[$key]).Trim()
+                continue
+            }
+        }
+        break
+    }
+    return $current
+}
+
 function Get-HostProjectMetadata {
     param([string]$RootDir)
 
@@ -122,9 +138,30 @@ function Get-HostProjectMetadata {
                 $projectName = $artifactNode.InnerText.Trim()
             }
 
+            # Walk child -> local <parent><relativePath> chain (cycle-safe, empty <relativePath/> stops local walk)
+            $pomChain = [System.Collections.Generic.List[object]]::new()
+            $seenPoms = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $curPomPath = [System.IO.Path]::GetFullPath($pomPath)
+            while (-not [string]::IsNullOrWhiteSpace($curPomPath) -and (Test-Path -LiteralPath $curPomPath -PathType Leaf) -and $seenPoms.Add($curPomPath)) {
+                [xml]$chainPom = if ($pomChain.Count -eq 0) { $pom } else { [System.IO.File]::ReadAllText($curPomPath) }
+                $localProps = @{}
+                foreach ($pn in $chainPom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
+                    $localProps[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+                }
+                $pomChain.Add([pscustomobject]@{ Path = $curPomPath; Pom = $chainPom; Props = $localProps })
+                $parentNode = $chainPom.SelectSingleNode('/*[local-name()="project"]/*[local-name()="parent"]')
+                if ($null -eq $parentNode) { break }
+                $relNode = $parentNode.SelectSingleNode('*[local-name()="relativePath"]')
+                $relText = if ($null -eq $relNode) { '../pom.xml' } else { ([string]$relNode.InnerText).Trim() }
+                if ([string]::IsNullOrWhiteSpace($relText)) { break }
+                $nextPom = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $curPomPath) $relText))
+                if (Test-Path -LiteralPath $nextPom -PathType Container) { $nextPom = Join-Path $nextPom 'pom.xml' }
+                $curPomPath = $nextPom
+            }
+
             $props = @{}
-            foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
-                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+            for ($i = $pomChain.Count - 1; $i -ge 0; $i--) {
+                foreach ($k in $pomChain[$i].Props.Keys) { $props[$k] = $pomChain[$i].Props[$k] }
             }
             $activePlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
             $managedPlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
@@ -135,19 +172,26 @@ function Get-HostProjectMetadata {
                 '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="java.version"]',
                 "$activePlugins/*[local-name()=`"source`"]",
                 "$managedPlugins/*[local-name()=`"source`"]",
-                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.source"]'
+                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.source"]',
+                "$activePlugins/*[local-name()=`"target`"]",
+                "$managedPlugins/*[local-name()=`"target`"]",
+                '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.target"]'
             )
-            foreach ($xp in $jdkXPaths) {
-                $node = $pom.SelectSingleNode($xp)
-                if ($null -eq $node) { continue }
-                $val = ([string]$node.InnerText).Trim()
-                if ($val -match '^\$\{([^}]+)\}$' -and $props.ContainsKey($Matches[1])) {
-                    $val = $props[$Matches[1]]
+            $resolvedJdk = ''
+            foreach ($entry in $pomChain) {
+                foreach ($xp in $jdkXPaths) {
+                    $node = $entry.Pom.SelectSingleNode($xp)
+                    if ($null -eq $node) { continue }
+                    $val = Resolve-InitMavenPropertyValue -Value ([string]$node.InnerText) -Properties $props
+                    if (-not [string]::IsNullOrWhiteSpace($val) -and $val -notmatch '^\$\{') {
+                        $resolvedJdk = $val
+                        break
+                    }
                 }
-                if (-not [string]::IsNullOrWhiteSpace($val)) {
-                    $targetJdk = "JDK $val"
-                    break
-                }
+                if (-not [string]::IsNullOrWhiteSpace($resolvedJdk)) { break }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($resolvedJdk)) {
+                $targetJdk = "JDK $resolvedJdk"
             }
 
             foreach ($modNode in $pom.SelectNodes('//*[local-name()="modules"]/*[local-name()="module"]')) {
@@ -192,7 +236,8 @@ function Get-HostProjectMetadata {
                     'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)',
                     'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)',
                     'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)',
-                    'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)'
+                    'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)',
+                    'targetCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)'
                 )) {
                     $jm = [regex]::Match($raw, $pat)
                     if ($jm.Success) {

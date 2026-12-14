@@ -924,6 +924,28 @@ include(
     try { $null = Assert-JvmTestEvidence -ReportFiles @(Get-Item -LiteralPath $beforeAllXml) -Before @{} } catch { $beforeAllCaught = $_.Exception.Message }
     Assert-True ($beforeAllCaught -match 'JAVA_TESTS_FAILED') "@BeforeAll crash (tests=0 errors=1) must report JAVA_TESTS_FAILED: $beforeAllCaught"
 
+    # 6c6. Round-4 regressions: init-host.ps1 inherits Maven <parent><relativePath> TargetJdk and detects Gradle targetCompatibility
+    $initParentRoot = Join-Path $tempRoot 'init-parent-chain'
+    $initParentDir = Join-Path $initParentRoot 'parent'
+    $initChildDir = Join-Path $initParentRoot 'service'
+    [System.IO.Directory]::CreateDirectory($initParentDir) | Out-Null
+    [System.IO.Directory]::CreateDirectory($initChildDir) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $initParentDir 'pom.xml'), $utf8NoBom.GetBytes('<project><modelVersion>4.0.0</modelVersion><groupId>org.ex</groupId><artifactId>base-parent</artifactId><version>1.0</version><packaging>pom</packaging><properties><base.jdk>21</base.jdk><java.version>${base.jdk}</java.version></properties></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $initChildDir 'pom.xml'), $utf8NoBom.GetBytes('<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.ex</groupId><artifactId>base-parent</artifactId><version>1.0</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>child-game</artifactId></project>'))
+    $rInitParent = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $initChildDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitParent.ExitCode -eq 0) 'init-host succeeds on child POM inheriting JDK from sibling parent' $rInitParent.Output
+    $initParentSummary = [System.IO.File]::ReadAllText((Join-Path $initChildDir '.ai-workspace/context/project-summary.md'))
+    Assert-True ($initParentSummary -match 'JDK 21') 'init-host resolves TargetJdk via Maven <parent><relativePath> multi-hop properties' $initParentSummary
+
+    $initGradleTargetDir = Join-Path $tempRoot 'init-gradle-target'
+    [System.IO.Directory]::CreateDirectory($initGradleTargetDir) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $initGradleTargetDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'target-compat-game'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $initGradleTargetDir 'build.gradle'), $utf8NoBom.GetBytes("java { targetCompatibility = JavaVersion.VERSION_17 }`n"))
+    $rInitGradleTgt = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $initGradleTargetDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitGradleTgt.ExitCode -eq 0) 'init-host succeeds on Gradle targetCompatibility' $rInitGradleTgt.Output
+    $initGradleTgtSummary = [System.IO.File]::ReadAllText((Join-Path $initGradleTargetDir '.ai-workspace/context/project-summary.md'))
+    Assert-True ($initGradleTgtSummary -match 'JDK 17') 'init-host detects Gradle targetCompatibility as TargetJdk' $initGradleTgtSummary
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
