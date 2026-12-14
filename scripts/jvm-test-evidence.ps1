@@ -191,8 +191,16 @@ function Assert-JvmTestEvidence {
             $errAttr = $suite.GetAttribute('errors')
             $failVal = 0
             $errVal = 0
-            if (-not [string]::IsNullOrWhiteSpace($failAttr)) { [void][int]::TryParse($failAttr, [ref]$failVal) }
-            if (-not [string]::IsNullOrWhiteSpace($errAttr)) { [void][int]::TryParse($errAttr, [ref]$errVal) }
+            if (-not [string]::IsNullOrWhiteSpace($failAttr)) {
+                if (-not [int]::TryParse($failAttr.Trim(), [ref]$failVal) -or $failVal -lt 0) {
+                    throw "JAVA_TEST_REPORT_INVALID: 测试报告 '$($file.FullName)' 的 testsuite/@failures 非法: '$failAttr'"
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($errAttr)) {
+                if (-not [int]::TryParse($errAttr.Trim(), [ref]$errVal) -or $errVal -lt 0) {
+                    throw "JAVA_TEST_REPORT_INVALID: 测试报告 '$($file.FullName)' 的 testsuite/@errors 非法: '$errAttr'"
+                }
+            }
             $suiteFailures += ($failVal + $errVal)
         }
 
@@ -210,15 +218,15 @@ function Assert-JvmTestEvidence {
         $reports++
     }
 
+    if ($suiteFailures -gt 0 -or @($cases | Where-Object { $_.Failed }).Count -gt 0) {
+        throw 'JAVA_TESTS_FAILED: 本轮测试报告包含失败或错误用例。'
+    }
+
     $executedCases = @($cases | Where-Object { -not $_.Skipped })
     $executed = $executedCases.Count
     if ($executed -le 0 -or $reports -le 0) {
         $selectorHint = if ([string]::IsNullOrWhiteSpace($RequestedTestSelector)) { '' } else { " (selector=$RequestedTestSelector)" }
         throw "JAVA_TESTS_NOT_EXECUTED: 本轮没有新的实际执行用例${selectorHint}，禁止以 BUILD SUCCESS 冒充测试通过。"
-    }
-
-    if ($suiteFailures -gt 0 -or @($cases | Where-Object { $_.Failed }).Count -gt 0) {
-        throw 'JAVA_TESTS_FAILED: 本轮测试报告包含失败或错误用例。'
     }
 
     if (-not [string]::IsNullOrWhiteSpace($RequestedTestSelector)) {

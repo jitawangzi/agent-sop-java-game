@@ -892,6 +892,38 @@ include(
     Assert-True $structMatched 'stack-policy.json structuralConfig matches Git/SVN structural config diffs (.json/.xml)'
     Assert-True (-not $csvBypassed) 'stack-policy.json structuralConfig does not blindly match .csv so L1 numeric-only CSV exemption stays effective'
 
+    # 6c5. Round-2 regressions: @Annotation structuralConfig, Java generics non-FP, active 2.x overrides managed 3.x, Gradle multi-module --tests
+    $annPat = $spObj.riskPatterns.structuralConfig[0]
+    $xmlPat = $spObj.riskPatterns.structuralConfig[1]
+    Assert-True ([regex]::IsMatch('+ @JsonProperty("gold")', $annPat)) 'structuralConfig[0] matches @JsonProperty annotation'
+    Assert-True ([regex]::IsMatch('+ @Column(name = "id")', $annPat)) 'structuralConfig[0] matches @Column annotation'
+    Assert-True ([regex]::IsMatch('+ private static final long serialVersionUID = 1L;', $annPat)) 'structuralConfig[0] matches serialVersionUID'
+    Assert-True (-not [regex]::IsMatch('+ private List<Module> modules;', $xmlPat)) 'structuralConfig[1] does not falsely match Java generic List<Module>'
+    Assert-True (-not [regex]::IsMatch('+ Optional<Plugin> p = find();', $xmlPat)) 'structuralConfig[1] does not falsely match Optional<Plugin>'
+    Assert-True ([regex]::IsMatch('+ <module>game</module>', $xmlPat)) 'structuralConfig[1] still matches lowercase Maven <module>'
+    $casePat = $spObj.riskPatterns.typeExtension[1]
+    Assert-True ([regex]::IsMatch('+ case RewardType.NEW -> handle();', $casePat)) 'typeExtension matches Java 14+ arrow case with enum prefix'
+
+    # Active child Surefire 2.x overrides parent <pluginManagement> 3.x (must fall back to 3.5.2)
+    $pomPm3Child2 = Join-Path $tempRoot 'pom-pm3-child2'
+    $pomPm3Child2Sub = Join-Path $pomPm3Child2 'child'
+    [System.IO.Directory]::CreateDirectory($pomPm3Child2Sub) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $pomPm3Child2 'pom.xml'), $utf8NoBom.GetBytes('<project><packaging>pom</packaging><build><pluginManagement><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></pluginManagement></build></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $pomPm3Child2Sub 'pom.xml'), $utf8NoBom.GetBytes('<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version><relativePath>../pom.xml</relativePath></parent><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>2.22.2</version></plugin></plugins></build></project>'))
+    Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomPm3Child2Sub))) 'Child active Surefire 2.x must override parent <pluginManagement> 3.x and fall back to 3.5.2'
+
+    # jvm-test-evidence rejects non-numeric failures and reports JAVA_TESTS_FAILED on @BeforeAll crash (tests=0 errors=1)
+    $badAttrXml = Join-Path $tempRoot 'TEST-bad-attr.xml'
+    [System.IO.File]::WriteAllBytes($badAttrXml, $utf8NoBom.GetBytes('<testsuite tests="1" failures="NaN" errors="0"><testcase classname="c.T" name="m"/></testsuite>'))
+    $badAttrCaught = ''
+    try { $null = Assert-JvmTestEvidence -ReportFiles @(Get-Item -LiteralPath $badAttrXml) -Before @{} } catch { $badAttrCaught = $_.Exception.Message }
+    Assert-True ($badAttrCaught -match 'JAVA_TEST_REPORT_INVALID') "Non-numeric failures attribute must fail closed: $badAttrCaught"
+    $beforeAllXml = Join-Path $tempRoot 'TEST-beforeall.xml'
+    [System.IO.File]::WriteAllBytes($beforeAllXml, $utf8NoBom.GetBytes('<testsuite tests="0" failures="0" errors="1"></testsuite>'))
+    $beforeAllCaught = ''
+    try { $null = Assert-JvmTestEvidence -ReportFiles @(Get-Item -LiteralPath $beforeAllXml) -Before @{} } catch { $beforeAllCaught = $_.Exception.Message }
+    Assert-True ($beforeAllCaught -match 'JAVA_TESTS_FAILED') "@BeforeAll crash (tests=0 errors=1) must report JAVA_TESTS_FAILED: $beforeAllCaught"
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'

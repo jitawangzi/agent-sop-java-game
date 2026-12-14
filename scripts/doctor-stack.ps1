@@ -92,11 +92,30 @@ function Get-HostTargetJdkInfo {
     $pomPath = Join-Path $RootDir 'pom.xml'
     if (Test-Path -LiteralPath $pomPath -PathType Leaf) {
         try {
-            [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
+            # Walk child -> local <parent><relativePath> chain (cycle-safe, empty <relativePath/> stops local walk)
+            $pomChain = [System.Collections.Generic.List[object]]::new()
+            $seenPoms = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $curPomPath = [System.IO.Path]::GetFullPath($pomPath)
+            while (-not [string]::IsNullOrWhiteSpace($curPomPath) -and (Test-Path -LiteralPath $curPomPath -PathType Leaf) -and $seenPoms.Add($curPomPath)) {
+                [xml]$pomXml = [System.IO.File]::ReadAllText($curPomPath)
+                $localProps = @{}
+                foreach ($pn in $pomXml.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
+                    $localProps[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+                }
+                $pomChain.Add([pscustomobject]@{ Path = $curPomPath; Pom = $pomXml; Props = $localProps })
+                $parentNode = $pomXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="parent"]')
+                if ($null -eq $parentNode) { break }
+                $relNode = $parentNode.SelectSingleNode('*[local-name()="relativePath"]')
+                $relText = if ($null -eq $relNode) { '../pom.xml' } else { ([string]$relNode.InnerText).Trim() }
+                if ([string]::IsNullOrWhiteSpace($relText)) { break }
+                $nextPom = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $curPomPath) $relText))
+                if (Test-Path -LiteralPath $nextPom -PathType Container) { $nextPom = Join-Path $nextPom 'pom.xml' }
+                $curPomPath = $nextPom
+            }
+
             $props = @{}
-            $propNodes = $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')
-            foreach ($pn in $propNodes) {
-                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+            for ($i = $pomChain.Count - 1; $i -ge 0; $i--) {
+                foreach ($k in $pomChain[$i].Props.Keys) { $props[$k] = $pomChain[$i].Props[$k] }
             }
 
             $activePlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
@@ -114,17 +133,19 @@ function Get-HostTargetJdkInfo {
                 @{ Source = 'pom.xml:maven.compiler.target';         XPath = '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.target"]' }
             )
 
-            foreach ($cand in $candidates) {
-                $node = $pom.SelectSingleNode($cand.XPath)
-                if ($null -eq $node) { continue }
-                $resolved = Resolve-MavenPropertyValue -Value ([string]$node.InnerText).Trim() -Properties $props
-                $major = ConvertTo-JdkMajorVersion -RawVersion $resolved
-                if ($null -ne $major) {
-                    return [pscustomobject]@{
-                        BuildTool = 'Maven'
-                        Major     = $major
-                        Raw       = $resolved
-                        Source    = $cand.Source
+            foreach ($entry in $pomChain) {
+                foreach ($cand in $candidates) {
+                    $node = $entry.Pom.SelectSingleNode($cand.XPath)
+                    if ($null -eq $node) { continue }
+                    $resolved = Resolve-MavenPropertyValue -Value ([string]$node.InnerText).Trim() -Properties $props
+                    $major = ConvertTo-JdkMajorVersion -RawVersion $resolved
+                    if ($null -ne $major) {
+                        return [pscustomobject]@{
+                            BuildTool = 'Maven'
+                            Major     = $major
+                            Raw       = $resolved
+                            Source    = $cand.Source
+                        }
                     }
                 }
             }
@@ -137,7 +158,7 @@ function Get-HostTargetJdkInfo {
     foreach ($gradleFile in @('build.gradle', 'build.gradle.kts')) {
         $gradlePath = Join-Path $RootDir $gradleFile
         if (-not (Test-Path -LiteralPath $gradlePath -PathType Leaf)) { continue }
-        $raw = [System.IO.File]::ReadAllText($gradlePath)
+        $raw = [regex]::Replace([System.IO.File]::ReadAllText($gradlePath), '(?s)/\*.*?\*/|//[^\r\n]*', '')
         $patterns = @(
             @{ Source = "${gradleFile}:JavaLanguageVersion.of"; Regex = 'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)' },
             @{ Source = "${gradleFile}:jvmToolchain";           Regex = 'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)' },

@@ -57,7 +57,7 @@ $ErrorActionPreference = 'Stop'
 function Resolve-JvmWorkspaceRoot {
     param([string]$ExplicitRoot)
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRoot)) {
-        return [System.IO.Path]::GetFullPath($ExplicitRoot)
+        return [System.IO.Path]::GetFullPath($ExplicitRoot, (Get-Location).Path)
     }
     $stackCandidate = Split-Path -Parent $PSScriptRoot
     if ((Split-Path -Leaf $stackCandidate) -ieq '.ai-stack') {
@@ -171,111 +171,199 @@ function Get-MavenSurefireScopeDirectories {
     if ([string]::IsNullOrWhiteSpace($ExplicitProject)) {
         return $AllModuleDirs
     }
+    $artifactMap = @{}
+    foreach ($dir in $AllModuleDirs) {
+        $pomPath = Join-Path $dir 'pom.xml'
+        if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
+        try {
+            [xml]$pXml = [System.IO.File]::ReadAllText($pomPath)
+            $art = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="artifactId"]')
+            $grp = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="groupId"]')
+            if ($null -eq $grp) { $grp = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="parent"]/*[local-name()="groupId"]') }
+            if ($null -ne $art -and -not [string]::IsNullOrWhiteSpace($art.InnerText)) {
+                $aName = $art.InnerText.Trim()
+                if (-not $artifactMap.ContainsKey(":$aName")) { $artifactMap[":$aName"] = $dir }
+                if (-not $artifactMap.ContainsKey($aName)) { $artifactMap[$aName] = $dir }
+                if ($null -ne $grp -and -not [string]::IsNullOrWhiteSpace($grp.InnerText)) {
+                    $artifactMap["$($grp.InnerText.Trim()):$aName"] = $dir
+                }
+            }
+        } catch {}
+    }
+
     $scope = [System.Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    if ($seen.Add($normRoot)) { $scope.Add($normRoot) }
     foreach ($projToken in ($ExplicitProject -split ',')) {
-        $trimmed = $projToken.Trim().TrimStart(':')
-        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('!')) { continue }
-        $projDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $trimmed))
-        if (Test-Path -LiteralPath $projDir -PathType Container) {
-            # Walk up from target module to RootDir so intermediate parent POMs are included, excluding unrelated siblings.
-            $cur = $projDir
-            while ($cur -and $cur.StartsWith($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-                if ($seen.Add($cur)) { $scope.Add($cur) }
-                if ($cur.Equals($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) { break }
-                $parent = Split-Path -Parent $cur
-                if ($parent -eq $cur) { break }
-                $cur = $parent
-            }
+        $rawTok = $projToken.Trim()
+        if ([string]::IsNullOrWhiteSpace($rawTok) -or $rawTok.StartsWith('!')) { continue }
+        $projDir = $null
+        $trimmed = $rawTok.TrimStart(':')
+        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and -not $trimmed.Contains(':')) {
+            $candDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $trimmed))
+            if (Test-Path -LiteralPath $candDir -PathType Container) { $projDir = $candDir }
         }
+        if ($null -eq $projDir -and $artifactMap.ContainsKey($rawTok)) {
+            $projDir = $artifactMap[$rawTok]
+        } elseif ($null -eq $projDir -and $artifactMap.ContainsKey($trimmed)) {
+            $projDir = $artifactMap[$trimmed]
+        }
+        if ($null -ne $projDir -and $seen.Add($projDir)) {
+            $scope.Add($projDir)
+        }
+    }
+    if ($scope.Count -eq 0) {
+        if ($seen.Add($normRoot)) { $scope.Add($normRoot) }
     }
     return $scope.ToArray()
 }
 
 function Test-MavenPomDeclaresSurefire {
     param([string[]]$ModuleDirs)
-    $parsedPoms = [System.Collections.Generic.List[object]]::new()
-    $mergedProps = @{}
-    $managedMajors = [System.Collections.Generic.List[int]]::new()
+    if ($null -eq $ModuleDirs -or $ModuleDirs.Count -eq 0) { return $false }
 
     $pmXPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'
     $activeXPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'
 
-    foreach ($dir in $ModuleDirs) {
-        $pomPath = Join-Path $dir 'pom.xml'
-        if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
+    $pomCache = @{}
+    $loadPomEntry = {
+        param([string]$PomPath)
+        $normP = [System.IO.Path]::GetFullPath($PomPath)
+        if ($pomCache.ContainsKey($normP)) { return $pomCache[$normP] }
+        if (-not (Test-Path -LiteralPath $normP -PathType Leaf)) { return $null }
         try {
-            [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
+            [xml]$pom = [System.IO.File]::ReadAllText($normP)
             $props = @{}
             foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
-                $val = ([string]$pn.InnerText).Trim()
-                $props[$pn.LocalName] = $val
-                if (-not $mergedProps.ContainsKey($pn.LocalName)) {
-                    $mergedProps[$pn.LocalName] = $val
+                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
+            }
+            $packagingNode = $pom.SelectSingleNode('/*[local-name()="project"]/*[local-name()="packaging"]')
+            $packaging = if ($null -ne $packagingNode -and -not [string]::IsNullOrWhiteSpace($packagingNode.InnerText)) { $packagingNode.InnerText.Trim().ToLowerInvariant() } else { 'jar' }
+            $parentNode = $pom.SelectSingleNode('/*[local-name()="project"]/*[local-name()="parent"]')
+            $parentPomPath = $null
+            if ($null -ne $parentNode) {
+                $relNode = $parentNode.SelectSingleNode('*[local-name()="relativePath"]')
+                $relPath = if ($null -eq $relNode) { '../pom.xml' } else { ([string]$relNode.InnerText).Trim() }
+                if (-not [string]::IsNullOrWhiteSpace($relPath)) {
+                    $cand = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $normP) $relPath))
+                    if (Test-Path -LiteralPath $cand -PathType Container) { $cand = Join-Path $cand 'pom.xml' }
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) { $parentPomPath = $cand }
                 }
             }
-            $parsedPoms.Add([pscustomobject]@{ Pom = $pom; Props = $props })
+            $entry = [pscustomobject]@{ Path = $normP; Dir = (Split-Path -Parent $normP); Pom = $pom; Props = $props; Packaging = $packaging; ParentPomPath = $parentPomPath }
+            $pomCache[$normP] = $entry
+            return $entry
         } catch {
-            continue
+            return $null
         }
     }
 
-    # Pass 1: collect explicit <pluginManagement> Surefire major versions across parent/module POMs.
-    $hasUnresolvedManaged = $false
-    foreach ($entry in $parsedPoms) {
-        $pmNodes = $entry.Pom.SelectNodes($pmXPath)
-        if ($null -eq $pmNodes) { continue }
-        foreach ($node in $pmNodes) {
-            $verNode = $node.SelectSingleNode('*[local-name()="version"]')
-            $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
-            if ($verText -match '^\$\{([^}]+)\}$') {
-                $propKey = $Matches[1]
-                if ($entry.Props.ContainsKey($propKey)) { $verText = $entry.Props[$propKey] }
-                elseif ($mergedProps.ContainsKey($propKey)) { $verText = $mergedProps[$propKey] }
-            }
-            if ($verText -match '^(\d+)(?:\.|$)') {
-                $managedMajors.Add([int]$Matches[1])
-            } elseif (-not [string]::IsNullOrWhiteSpace($verText)) {
-                $hasUnresolvedManaged = $true
-            }
-        }
-    }
-    $hasManagedV3Plus = (@($managedMajors | Where-Object { $_ -ge 3 }).Count -gt 0) -or $hasUnresolvedManaged
-
-    # Pass 2: check active <build>/<plugins> first, then <build>/<pluginManagement>/<plugins>.
-    # Do NOT match unactivated <profiles>, legacy Surefire 2.x, or versionless <plugin> without managed >= 3
-    # (which would silently fall back to Maven 3 Super POM Surefire 2.12.4 and break JUnit 5).
-    foreach ($entry in $parsedPoms) {
-        $activeNodes = $entry.Pom.SelectNodes($activeXPath)
-        if ($null -eq $activeNodes) { continue }
-        foreach ($node in $activeNodes) {
-            $verNode = $node.SelectSingleNode('*[local-name()="version"]')
-            $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
-            if ($verText -match '^\$\{([^}]+)\}$') {
-                $propKey = $Matches[1]
-                if ($entry.Props.ContainsKey($propKey)) { $verText = $entry.Props[$propKey] }
-                elseif ($mergedProps.ContainsKey($propKey)) { $verText = $mergedProps[$propKey] }
-            }
-            if ([string]::IsNullOrWhiteSpace($verText)) {
-                if ($hasManagedV3Plus) {
-                    return $true
+    $resolvePropValue = {
+        param([string]$Val, [hashtable]$Props)
+        $cur = $Val
+        for ($hop = 0; $hop -lt 8; $hop++) {
+            if ($cur -match '^\$\{([^}]+)\}$') {
+                $k = $Matches[1]
+                if ($Props.ContainsKey($k) -and $Props[$k] -cne $cur) {
+                    $cur = $Props[$k]
+                    continue
                 }
-                continue
             }
-            if ($verText -match '^(\d+)(?:\.|$)') {
-                if ([int]$Matches[1] -ge 3) { return $true }
-                continue
+            break
+        }
+        return $cur
+    }
+
+    # Build normalized list of target POMs. When multiple directories are passed (e.g. root + child modules),
+    # ignore pure aggregator 'pom' parents if concrete child modules are present, EXCEPT when every entry is a pom
+    # or no child modules exist (so passing @(parentDir, childDir) evaluates childDir with parentDir in its chain).
+    $loadedEntries = [System.Collections.Generic.List[object]]::new()
+    foreach ($dir in $ModuleDirs) {
+        $e = & $loadPomEntry (Join-Path $dir 'pom.xml')
+        if ($null -ne $e) { $loadedEntries.Add($e) }
+    }
+    if ($loadedEntries.Count -eq 0) { return $false }
+
+    $nonPomTargets = @($loadedEntries | Where-Object { $_.Packaging -ne 'pom' })
+    $evalTargets = if ($nonPomTargets.Count -gt 0) { $nonPomTargets } else { $loadedEntries.ToArray() }
+
+    foreach ($target in $evalTargets) {
+        # Build child -> parent -> grandparent chain (plus implicit parent dir fallback if <parent> omitted in synthetic tests)
+        $chain = [System.Collections.Generic.List[object]]::new()
+        $seenChain = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $curEntry = $target
+        while ($null -ne $curEntry -and $seenChain.Add($curEntry.Path)) {
+            $chain.Add($curEntry)
+            if (-not [string]::IsNullOrWhiteSpace($curEntry.ParentPomPath)) {
+                $curEntry = & $loadPomEntry $curEntry.ParentPomPath
+            } else {
+                # Synthetic fixtures without <parent> tag: check immediate parent dir if it was passed in ModuleDirs
+                $parentDir = Split-Path -Parent $curEntry.Dir
+                $fallbackParent = $null
+                if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+                    foreach ($other in $loadedEntries) {
+                        if ($other.Dir.Equals($parentDir, [System.StringComparison]::OrdinalIgnoreCase) -and -not $seenChain.Contains($other.Path)) {
+                            $fallbackParent = $other
+                            break
+                        }
+                    }
+                }
+                $curEntry = $fallbackParent
             }
-            # Unresolved property expression in version: assume host/parent manages it.
-            return $true
+        }
+
+        # Merge properties child-wins over parent
+        $mergedProps = @{}
+        for ($i = $chain.Count - 1; $i -ge 0; $i--) {
+            foreach ($k in $chain[$i].Props.Keys) { $mergedProps[$k] = $chain[$i].Props[$k] }
+        }
+
+        # Determine effective <pluginManagement> version (nearest child wins)
+        $managedVer = ''
+        foreach ($ce in $chain) {
+            $pmNodes = $ce.Pom.SelectNodes($pmXPath)
+            if ($null -eq $pmNodes) { continue }
+            foreach ($node in $pmNodes) {
+                $verNode = $node.SelectSingleNode('*[local-name()="version"]')
+                $v = if ($null -ne $verNode) { & $resolvePropValue ([string]$verNode.InnerText).Trim() $mergedProps } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($v)) {
+                    $managedVer = $v
+                    break
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($managedVer)) { break }
+        }
+
+        # Determine effective active <build>/<plugins> version (nearest child wins; explicit 2.x overrides managed 3.x!)
+        $activeDeclared = $false
+        $activeVer = ''
+        foreach ($ce in $chain) {
+            $activeNodes = $ce.Pom.SelectNodes($activeXPath)
+            if ($null -eq $activeNodes -or $activeNodes.Count -eq 0) { continue }
+            $activeDeclared = $true
+            foreach ($node in $activeNodes) {
+                $verNode = $node.SelectSingleNode('*[local-name()="version"]')
+                $v = if ($null -ne $verNode) { & $resolvePropValue ([string]$verNode.InnerText).Trim() $mergedProps } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($v)) {
+                    $activeVer = $v
+                    break
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($activeVer)) { break }
+        }
+
+        $effectiveVer = if (-not [string]::IsNullOrWhiteSpace($activeVer)) { $activeVer } else { $managedVer }
+        if ([string]::IsNullOrWhiteSpace($effectiveVer)) {
+            return $false
+        }
+        if ($effectiveVer -match '^(\d+)(?:\.|$)') {
+            if ([int]$Matches[1] -lt 3) { return $false }
+        } elseif ($effectiveVer -match '^\$\{') {
+            # Unresolved property expression: fail-safe to fallback 3.5.2 rather than assuming >= 3.
+            return $false
         }
     }
 
-    if ($hasManagedV3Plus) {
-        return $true
-    }
-    return $false
+    return $true
 }
 
 function Get-MavenSurefireReports {
@@ -331,14 +419,13 @@ function Get-GradleSubprojectDirectories {
         $settingsPath = Join-Path $normRoot $settingsName
         if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { continue }
         $raw = [System.IO.File]::ReadAllText($settingsPath)
-        # Strip block comments (/* ... */) and line comments (// ...) before parsing include statements.
-        $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/', '')
-        $noComments = [regex]::Replace($noComments, '(?m)//[^\r\n]*', '')
+        # Single-pass strip of /* ... */ and // ... comments before parsing include statements.
+        $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/|//[^\r\n]*', '')
         $argLists = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
             $argLists.Add($m.Groups[1].Value)
         }
-        foreach ($m in [regex]::Matches($noComments, '(?m)\binclude(?!\s*\()\s+([^\r\n]+)')) {
+        foreach ($m in [regex]::Matches($noComments, '(?m)\binclude(?!\s*\()\s+((?:[^\r\n]*,\s*\r?\n\s*)*[^\r\n]+)')) {
             $argLists.Add($m.Groups[1].Value)
         }
         foreach ($argList in $argLists) {
@@ -395,6 +482,8 @@ if (-not [string]::IsNullOrWhiteSpace($resolvedExpectedTestsFile) -and -not [Sys
     $candidateInHost = Join-Path $hostRoot $resolvedExpectedTestsFile
     if (Test-Path -LiteralPath $candidateInHost -PathType Leaf) {
         $resolvedExpectedTestsFile = $candidateInHost
+    } else {
+        $resolvedExpectedTestsFile = [System.IO.Path]::GetFullPath($resolvedExpectedTestsFile, (Get-Location).Path)
     }
 }
 $expectedTests = @(Read-ExpectedJvmTests -Path $resolvedExpectedTestsFile)
@@ -478,17 +567,7 @@ if ($tool -eq 'Maven') {
         $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
     }
 
-    $gradleArgs = [System.Collections.Generic.List[string]]::new()
-    if (-not [string]::IsNullOrWhiteSpace($Project)) {
-        foreach ($p in ($Project -split ',')) {
-            $clean = $p.Trim().TrimStart(':')
-            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
-            $gradleArgs.Add(":${clean}:test")
-        }
-    } else {
-        $gradleArgs.Add('test')
-    }
-    $gradleArgs.Add('--rerun-tasks')
+    $gradleTestFilters = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($Test)) {
         foreach ($rawToken in ($Test -split ',')) {
             $token = $rawToken.Trim()
@@ -500,15 +579,36 @@ if ($tool -eq 'Maven') {
                 foreach ($methodName in ($methodSpec -split '\+')) {
                     $m = $methodName.Trim()
                     if ([string]::IsNullOrWhiteSpace($m)) { continue }
-                    $gradleArgs.Add('--tests')
-                    $gradleArgs.Add("$classPart.$m")
+                    $gradleTestFilters.Add("$classPart.$m")
                 }
             } else {
-                $gradleArgs.Add('--tests')
-                $gradleArgs.Add($token)
+                $gradleTestFilters.Add($token)
             }
         }
     }
+
+    $gradleTasks = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($Project)) {
+        foreach ($p in ($Project -split ',')) {
+            $clean = $p.Trim().TrimStart(':')
+            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+            $gradleTasks.Add(":${clean}:test")
+        }
+    }
+    if ($gradleTasks.Count -eq 0) {
+        $gradleTasks.Add('test')
+    }
+
+    $gradleArgs = [System.Collections.Generic.List[string]]::new()
+    # Gradle binds --tests only to the immediately preceding Test task; attach filters after each task.
+    foreach ($taskName in $gradleTasks) {
+        $gradleArgs.Add($taskName)
+        foreach ($filter in $gradleTestFilters) {
+            $gradleArgs.Add('--tests')
+            $gradleArgs.Add($filter)
+        }
+    }
+    $gradleArgs.Add('--rerun-tasks')
     foreach ($extra in $ExtraArgs) {
         if (-not [string]::IsNullOrWhiteSpace($extra)) {
             $gradleArgs.Add($extra)

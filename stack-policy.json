@@ -15,7 +15,7 @@
     ],
     "typeExtension": [
       "(?im)^\\+(?!\\+\\+)\\s*.*?\\bswitch\\s*\\([^\\r\\n)]*(?:Type|Kind|Mode|Category|Action|Opcode|MsgId|Activity|Reward|Shop|Gift|Task|Event)[^\\r\\n)]*\\)",
-      "(?im)^\\+(?!\\+\\+)\\s*.*?\\bcase\\s+[A-Z0-9_]*(?:TYPE|KIND|MODE|ACTIVITY|SHOP|GIFT|REWARD|PAY|TASK|EVENT)[A-Z0-9_]*\\s*:",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\bcase\\s+[A-Za-z0-9_.]*(?:TYPE|KIND|MODE|ACTIVITY|SHOP|GIFT|REWARD|PAY|TASK|EVENT)[A-Za-z0-9_.]*\\s*(?::|->)",
       "(?im)^\\+(?!\\+\\+)\\s*.*?@[A-Za-z0-9_]*(?:Type|Strategy|Handler)\\s*\\("
     ],
     "publicRouting": [
@@ -27,8 +27,8 @@
       "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:crossServer|remoteCall|rpcProxy|requestRemote|clusterCall|distributedLock|redisLock)\\w*\\b"
     ],
     "structuralConfig": [
-      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:serialVersionUID|@Transient|@JsonProperty|@JsonIgnore|@Column|@Table|@Document|@Field)\\b",
-      "(?im)^\\+(?!\\+\\+)\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?(?:\\bserialVersionUID\\b|@(?:Transient|JsonProperty|JsonIgnore|Column|Table|Document|Field)\\b)",
+      "(?m)^\\+(?!\\+\\+)\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
       "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:xml|json|xlsx|bytes|bin|proto|properties|ya?ml)\\b"
     ],
     "custom": [
