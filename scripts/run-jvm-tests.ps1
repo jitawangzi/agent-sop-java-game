@@ -163,6 +163,13 @@ function Resolve-MavenExecutablePath {
 
 function Test-MavenPomDeclaresSurefire {
     param([string[]]$ModuleDirs)
+    $parsedPoms = [System.Collections.Generic.List[object]]::new()
+    $mergedProps = @{}
+    $managedMajors = [System.Collections.Generic.List[int]]::new()
+
+    $pmXPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'
+    $activeXPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'
+
     foreach ($dir in $ModuleDirs) {
         $pomPath = Join-Path $dir 'pom.xml'
         if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
@@ -170,43 +177,68 @@ function Test-MavenPomDeclaresSurefire {
             [xml]$pom = [System.IO.File]::ReadAllText($pomPath)
             $props = @{}
             foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
-                $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
-            }
-            # Check active <build>/<plugins> first, then <build>/<pluginManagement>/<plugins>.
-            # Do NOT match unactivated <profiles> or legacy Surefire 2.x (which cannot execute JUnit 5).
-            $pluginQueries = @(
-                @{ XPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'; RequireVersion = $false },
-                @{ XPath = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-surefire-plugin"]]'; RequireVersion = $true }
-            )
-            foreach ($q in $pluginQueries) {
-                $nodes = $pom.SelectNodes($q.XPath)
-                if ($null -eq $nodes -or $nodes.Count -eq 0) { continue }
-                foreach ($node in $nodes) {
-                    $verNode = $node.SelectSingleNode('*[local-name()="version"]')
-                    $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
-                    if ($verText -match '^\$\{([^}]+)\}$' -and $props.ContainsKey($Matches[1])) {
-                        $verText = $props[$Matches[1]]
-                    }
-                    if ([string]::IsNullOrWhiteSpace($verText)) {
-                        if ($q.RequireVersion) { continue }
-                        # Active <build>/<plugins> entry without explicit version: defer to Maven/parent POM.
-                        return $true
-                    }
-                    if ($verText -match '^(\d+)(?:\.|$)') {
-                        $major = [int]$Matches[1]
-                        if ($major -ge 3) {
-                            return $true
-                        }
-                        # Explicit Surefire 2.x cannot run JUnit 5 cleanly; fall back to 3.5.2.
-                        continue
-                    }
-                    # Unresolved property expression in version: assume host/parent manages it.
-                    return $true
+                $val = ([string]$pn.InnerText).Trim()
+                $props[$pn.LocalName] = $val
+                if (-not $mergedProps.ContainsKey($pn.LocalName)) {
+                    $mergedProps[$pn.LocalName] = $val
                 }
             }
+            $parsedPoms.Add([pscustomobject]@{ Pom = $pom; Props = $props })
         } catch {
             continue
         }
+    }
+
+    # Pass 1: collect explicit <pluginManagement> Surefire major versions across parent/module POMs.
+    foreach ($entry in $parsedPoms) {
+        $pmNodes = $entry.Pom.SelectNodes($pmXPath)
+        if ($null -eq $pmNodes) { continue }
+        foreach ($node in $pmNodes) {
+            $verNode = $node.SelectSingleNode('*[local-name()="version"]')
+            $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
+            if ($verText -match '^\$\{([^}]+)\}$') {
+                $propKey = $Matches[1]
+                if ($entry.Props.ContainsKey($propKey)) { $verText = $entry.Props[$propKey] }
+                elseif ($mergedProps.ContainsKey($propKey)) { $verText = $mergedProps[$propKey] }
+            }
+            if ($verText -match '^(\d+)(?:\.|$)') {
+                $managedMajors.Add([int]$Matches[1])
+            }
+        }
+    }
+    $hasManagedLegacyOnly = ($managedMajors.Count -gt 0) -and (@($managedMajors | Where-Object { $_ -ge 3 }).Count -eq 0)
+
+    # Pass 2: check active <build>/<plugins> first, then <build>/<pluginManagement>/<plugins>.
+    # Do NOT match unactivated <profiles> or legacy Surefire 2.x (which cannot execute JUnit 5).
+    foreach ($entry in $parsedPoms) {
+        $activeNodes = $entry.Pom.SelectNodes($activeXPath)
+        if ($null -eq $activeNodes) { continue }
+        foreach ($node in $activeNodes) {
+            $verNode = $node.SelectSingleNode('*[local-name()="version"]')
+            $verText = if ($null -ne $verNode) { ([string]$verNode.InnerText).Trim() } else { '' }
+            if ($verText -match '^\$\{([^}]+)\}$') {
+                $propKey = $Matches[1]
+                if ($entry.Props.ContainsKey($propKey)) { $verText = $entry.Props[$propKey] }
+                elseif ($mergedProps.ContainsKey($propKey)) { $verText = $mergedProps[$propKey] }
+            }
+            if ([string]::IsNullOrWhiteSpace($verText)) {
+                if ($hasManagedLegacyOnly) {
+                    # Parent/root <pluginManagement> locks Surefire 2.x; fall back to 3.5.2.
+                    continue
+                }
+                return $true
+            }
+            if ($verText -match '^(\d+)(?:\.|$)') {
+                if ([int]$Matches[1] -ge 3) { return $true }
+                continue
+            }
+            # Unresolved property expression in version: assume host/parent manages it.
+            return $true
+        }
+    }
+
+    if (@($managedMajors | Where-Object { $_ -ge 3 }).Count -gt 0) {
+        return $true
     }
     return $false
 }

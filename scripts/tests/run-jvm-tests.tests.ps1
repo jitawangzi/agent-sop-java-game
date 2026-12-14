@@ -769,6 +769,8 @@ exit 0
     $batGiText = [System.IO.File]::ReadAllText((Join-Path $hostMvnwBat '.gitignore'))
     Assert-True ($rBatInit.ExitCode -eq 0 -and $batVcText -match '\./mvnw\.bat') 'init-host supports mvnw.bat-only Maven wrapper' $batVcText
     Assert-True (($batGiText -notmatch '(?m)^\.ai-workspace/$') -and ($batGiText -notmatch '(?m)^\.claude/$') -and ($batGiText -match '(?m)^\.github/hook-wrapper\.ps1$')) 'init-host deduplicates trailing slash entries and ignores .github/hook-wrapper.ps1' $batGiText
+    $batSpecsGi = [System.IO.File]::ReadAllText((Join-Path $hostMvnwBat '.ai-specs/.gitignore'))
+    Assert-True (($batSpecsGi -match '(?m)^\.workflow-owner\.json$') -and ($batSpecsGi -match '(?m)^\*\.log$')) 'init-host .ai-specs/.gitignore ignores .workflow-owner.json and *.log' $batSpecsGi
 
     # 6c3. Test-MavenPomDeclaresSurefire precision (profile / pluginManagement / 2.x vs 3.x)
     $runnerSource = [System.IO.File]::ReadAllText($runnerScript)
@@ -795,6 +797,20 @@ exit 0
         [System.IO.Directory]::CreateDirectory($pomV3Dir) | Out-Null
         [System.IO.File]::WriteAllBytes((Join-Path $pomV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build></project>'))
         Assert-True (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomV3Dir)) 'Active <build>/<plugins> Surefire 3.x must be respected'
+
+        $pomParentV2Dir = Join-Path $tempRoot 'pom-parent-v2-child-nover'
+        $pomChildNoVerDir = Join-Path $pomParentV2Dir 'child'
+        [System.IO.Directory]::CreateDirectory($pomChildNoVerDir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomParentV2Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><pluginManagement><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>2.22.2</version></plugin></plugins></pluginManagement></build></project>'))
+        [System.IO.File]::WriteAllBytes((Join-Path $pomChildNoVerDir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>'))
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomParentV2Dir, $pomChildNoVerDir))) 'Parent <pluginManagement> Surefire 2.x + child versionless plugin must fall back to 3.5.2'
+
+        $pomParentV3Dir = Join-Path $tempRoot 'pom-parent-v3-child-nover'
+        $pomChildV3Dir = Join-Path $pomParentV3Dir 'child'
+        [System.IO.Directory]::CreateDirectory($pomChildV3Dir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomParentV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><pluginManagement><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></pluginManagement></build></project>'))
+        [System.IO.File]::WriteAllBytes((Join-Path $pomChildV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>'))
+        Assert-True (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomParentV3Dir, $pomChildV3Dir)) 'Parent <pluginManagement> Surefire 3.x + child versionless plugin must be respected'
     }
 
     # 6c4. stack-policy.json structuralConfig matches .csv/.json/.tsv/.txt under gamedata/tables/configs/excel

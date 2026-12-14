@@ -333,8 +333,10 @@ $specsGitignorePath = Join-Path $ws '.ai-specs/.gitignore'
 $specsGitignoreContent = @(
     '# AI SOP specs runtime & lock files',
     '/.runtime/',
+    '.workflow-owner.json',
     '*.lock',
     '.workflow-mutation.lock',
+    '*.log',
     '*.tmp'
 ) -join "`n"
 if (Write-Utf8LfFile -Path $specsGitignorePath -Content $specsGitignoreContent -Overwrite:$Force) {
