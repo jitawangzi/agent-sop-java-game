@@ -57,6 +57,10 @@ function Test-JvmClassNameMatch {
     if ($ActualClass -ceq $SelectorClass) { return $true }
     if ($ActualClass.EndsWith(".$SelectorClass", [System.StringComparison]::Ordinal)) { return $true }
     if ($ActualClass.EndsWith("`$$SelectorClass", [System.StringComparison]::Ordinal)) { return $true }
+    # Support JUnit 5 @Nested inner test classes: OuterTest$InnerTests
+    if ($ActualClass.StartsWith("$SelectorClass`$", [System.StringComparison]::Ordinal)) { return $true }
+    if ($ActualClass.Contains(".$SelectorClass`$", [System.StringComparison]::Ordinal)) { return $true }
+    if ($ActualClass.Contains("`$$SelectorClass`$", [System.StringComparison]::Ordinal)) { return $true }
     return $false
 }
 
@@ -125,7 +129,7 @@ function Test-JvmSelectorTokenMatched {
 function Assert-JvmTestEvidence {
     <#
     .SYNOPSIS
-        核对本轮新生成的 JUnit XML 报告，拦截零执行、过期报告、失败、跳过与缺失预期目标。
+        核对本轮新生成的 JUnit XML 报告，拦截零执行、过期报告、失败、指定/预期用例跳过与缺失预期目标。
     .PARAMETER ReportFiles
         构建完成后的 JUnit/Surefire XML 文件集合。
     .PARAMETER Before
@@ -162,12 +166,27 @@ function Assert-JvmTestEvidence {
             continue
         }
         try {
-            [xml]$report = [System.IO.File]::ReadAllText($file.FullName)
+            $xmlSettings = [System.Xml.XmlReaderSettings]::new()
+            $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+            $xmlSettings.XmlResolver = $null
+            $report = [System.Xml.XmlDocument]::new()
+            $report.XmlResolver = $null
+            $sr = [System.IO.StringReader]::new([System.IO.File]::ReadAllText($file.FullName))
+            try {
+                $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+                try {
+                    $report.Load($xr)
+                } finally {
+                    $xr.Dispose()
+                }
+            } finally {
+                $sr.Dispose()
+            }
         } catch {
             throw "JAVA_TEST_REPORT_INVALID: 无法解析测试报告 '$($file.FullName)': $($_.Exception.Message)"
         }
 
-        foreach ($suite in $report.SelectNodes('//testsuite')) {
+        foreach ($suite in $report.SelectNodes('//*[local-name()="testsuite"]')) {
             $failAttr = $suite.GetAttribute('failures')
             $errAttr = $suite.GetAttribute('errors')
             $failVal = 0
@@ -177,12 +196,15 @@ function Assert-JvmTestEvidence {
             $suiteFailures += ($failVal + $errVal)
         }
 
-        foreach ($case in $report.SelectNodes('//testcase')) {
+        foreach ($case in $report.SelectNodes('//*[local-name()="testcase"]')) {
+            $statusAttr = ([string]$case.GetAttribute('status')).Trim().ToLowerInvariant()
+            $isSkipped = ($null -ne $case.SelectSingleNode('*[local-name()="skipped"]')) -or ($statusAttr -in @('skipped', 'disabled'))
+            $isFailed = $null -ne $case.SelectSingleNode('*[local-name()="failure" or local-name()="error"]')
             $cases.Add([pscustomobject]@{
                 Class   = $case.GetAttribute('classname')
                 Name    = $case.GetAttribute('name')
-                Skipped = $null -ne $case.SelectSingleNode('skipped')
-                Failed  = $null -ne $case.SelectSingleNode('failure|error')
+                Skipped = $isSkipped
+                Failed  = $isFailed
             })
         }
         $reports++
@@ -228,7 +250,10 @@ function Assert-JvmTestEvidence {
 
     foreach ($expected in $ExpectedTests) {
         $parts = $expected -split '#', 2
-        $matched = @($cases | Where-Object { $_.Class -ceq $parts[0] })
+        $matched = @($cases | Where-Object {
+            $_.Class -ceq $parts[0] -or
+            $_.Class.StartsWith("$($parts[0])`$", [System.StringComparison]::Ordinal)
+        })
         if ($parts.Count -eq 2) {
             $matched = @($matched | Where-Object {
                 Test-JvmMethodNameMatch -ActualMethod $_.Name -SelectorMethod $parts[1]

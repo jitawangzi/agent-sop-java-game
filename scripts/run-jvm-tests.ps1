@@ -144,9 +144,9 @@ function Resolve-MavenExecutablePath {
         return $ExplicitExecutable
     }
     $wrapperNames = if ([System.OperatingSystem]::IsWindows()) {
-        @('mvnw.cmd', 'mvnw.bat', 'mvnw')
+        @('mvnw.cmd', 'mvnw.bat')
     } else {
-        @('mvnw', 'mvnw.cmd')
+        @('mvnw')
     }
     foreach ($name in $wrapperNames) {
         $candidate = Join-Path $RootDir $name
@@ -159,6 +159,38 @@ function Resolve-MavenExecutablePath {
         return $cmd.Source
     }
     return 'mvn'
+}
+
+function Get-MavenSurefireScopeDirectories {
+    param(
+        [string]$RootDir,
+        [string]$ExplicitProject,
+        [string[]]$AllModuleDirs
+    )
+    $normRoot = [System.IO.Path]::GetFullPath($RootDir)
+    if ([string]::IsNullOrWhiteSpace($ExplicitProject)) {
+        return $AllModuleDirs
+    }
+    $scope = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($seen.Add($normRoot)) { $scope.Add($normRoot) }
+    foreach ($projToken in ($ExplicitProject -split ',')) {
+        $trimmed = $projToken.Trim().TrimStart(':')
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('!')) { continue }
+        $projDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $trimmed))
+        if (Test-Path -LiteralPath $projDir -PathType Container) {
+            # Walk up from target module to RootDir so intermediate parent POMs are included, excluding unrelated siblings.
+            $cur = $projDir
+            while ($cur -and $cur.StartsWith($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                if ($seen.Add($cur)) { $scope.Add($cur) }
+                if ($cur.Equals($normRoot, [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                $parent = Split-Path -Parent $cur
+                if ($parent -eq $cur) { break }
+                $cur = $parent
+            }
+        }
+    }
+    return $scope.ToArray()
 }
 
 function Test-MavenPomDeclaresSurefire {
@@ -190,6 +222,7 @@ function Test-MavenPomDeclaresSurefire {
     }
 
     # Pass 1: collect explicit <pluginManagement> Surefire major versions across parent/module POMs.
+    $hasUnresolvedManaged = $false
     foreach ($entry in $parsedPoms) {
         $pmNodes = $entry.Pom.SelectNodes($pmXPath)
         if ($null -eq $pmNodes) { continue }
@@ -203,13 +236,16 @@ function Test-MavenPomDeclaresSurefire {
             }
             if ($verText -match '^(\d+)(?:\.|$)') {
                 $managedMajors.Add([int]$Matches[1])
+            } elseif (-not [string]::IsNullOrWhiteSpace($verText)) {
+                $hasUnresolvedManaged = $true
             }
         }
     }
-    $hasManagedLegacyOnly = ($managedMajors.Count -gt 0) -and (@($managedMajors | Where-Object { $_ -ge 3 }).Count -eq 0)
+    $hasManagedV3Plus = (@($managedMajors | Where-Object { $_ -ge 3 }).Count -gt 0) -or $hasUnresolvedManaged
 
     # Pass 2: check active <build>/<plugins> first, then <build>/<pluginManagement>/<plugins>.
-    # Do NOT match unactivated <profiles> or legacy Surefire 2.x (which cannot execute JUnit 5).
+    # Do NOT match unactivated <profiles>, legacy Surefire 2.x, or versionless <plugin> without managed >= 3
+    # (which would silently fall back to Maven 3 Super POM Surefire 2.12.4 and break JUnit 5).
     foreach ($entry in $parsedPoms) {
         $activeNodes = $entry.Pom.SelectNodes($activeXPath)
         if ($null -eq $activeNodes) { continue }
@@ -222,11 +258,10 @@ function Test-MavenPomDeclaresSurefire {
                 elseif ($mergedProps.ContainsKey($propKey)) { $verText = $mergedProps[$propKey] }
             }
             if ([string]::IsNullOrWhiteSpace($verText)) {
-                if ($hasManagedLegacyOnly) {
-                    # Parent/root <pluginManagement> locks Surefire 2.x; fall back to 3.5.2.
-                    continue
+                if ($hasManagedV3Plus) {
+                    return $true
                 }
-                return $true
+                continue
             }
             if ($verText -match '^(\d+)(?:\.|$)') {
                 if ([int]$Matches[1] -ge 3) { return $true }
@@ -237,7 +272,7 @@ function Test-MavenPomDeclaresSurefire {
         }
     }
 
-    if (@($managedMajors | Where-Object { $_ -ge 3 }).Count -gt 0) {
+    if ($hasManagedV3Plus) {
         return $true
     }
     return $false
@@ -266,9 +301,9 @@ function Resolve-GradleExecutablePath {
         return $ExplicitExecutable
     }
     $wrapperNames = if ([System.OperatingSystem]::IsWindows()) {
-        @('gradlew.bat', 'gradlew')
+        @('gradlew.bat')
     } else {
-        @('gradlew', 'gradlew.bat')
+        @('gradlew')
     }
     foreach ($name in $wrapperNames) {
         $candidate = Join-Path $RootDir $name
@@ -296,8 +331,17 @@ function Get-GradleSubprojectDirectories {
         $settingsPath = Join-Path $normRoot $settingsName
         if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { continue }
         $raw = [System.IO.File]::ReadAllText($settingsPath)
-        foreach ($m in [regex]::Matches($raw, '(?m)\binclude\s*\(?([^\r\n\)]+)\)?')) {
-            $argList = $m.Groups[1].Value
+        # Strip block comments (/* ... */) and line comments (// ...) before parsing include statements.
+        $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/', '')
+        $noComments = [regex]::Replace($noComments, '(?m)//[^\r\n]*', '')
+        $argLists = [System.Collections.Generic.List[string]]::new()
+        foreach ($m in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
+            $argLists.Add($m.Groups[1].Value)
+        }
+        foreach ($m in [regex]::Matches($noComments, '(?m)\binclude(?!\s*\()\s+([^\r\n]+)')) {
+            $argLists.Add($m.Groups[1].Value)
+        }
+        foreach ($argList in $argLists) {
             foreach ($tokenMatch in [regex]::Matches($argList, '[''"]([^''"]+)[''"]')) {
                 $subName = $tokenMatch.Groups[1].Value.Trim().TrimStart(':')
                 if ([string]::IsNullOrWhiteSpace($subName)) { continue }
@@ -346,12 +390,20 @@ if (-not (Test-Path -LiteralPath $hostRoot -PathType Container)) {
     throw "JVM_WORKSPACE_MISSING: 宿主目录不存在: $hostRoot"
 }
 
-$expectedTests = @(Read-ExpectedJvmTests -Path $ExpectedTestsFile)
+$resolvedExpectedTestsFile = $ExpectedTestsFile
+if (-not [string]::IsNullOrWhiteSpace($resolvedExpectedTestsFile) -and -not [System.IO.Path]::IsPathRooted($resolvedExpectedTestsFile)) {
+    $candidateInHost = Join-Path $hostRoot $resolvedExpectedTestsFile
+    if (Test-Path -LiteralPath $candidateInHost -PathType Leaf) {
+        $resolvedExpectedTestsFile = $candidateInHost
+    }
+}
+$expectedTests = @(Read-ExpectedJvmTests -Path $resolvedExpectedTestsFile)
 $tool = Resolve-JvmBuildTool -RootDir $hostRoot -RequestedTool $BuildTool
 
 if ($tool -eq 'Maven') {
     $mavenCmd = Resolve-MavenExecutablePath -RootDir $hostRoot -ExplicitExecutable $MavenExecutable
     $moduleDirs = @(Get-MavenModuleDirectories -RootDir $hostRoot -ExplicitProject $Project)
+    $surefireScopeDirs = @(Get-MavenSurefireScopeDirectories -RootDir $hostRoot -ExplicitProject $Project -AllModuleDirs $moduleDirs)
     $before = @{}
     foreach ($file in (Get-MavenSurefireReports -ModuleDirs $moduleDirs)) {
         $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
@@ -362,7 +414,7 @@ if ($tool -eq 'Maven') {
     if (-not [string]::IsNullOrWhiteSpace($SurefireVersion)) {
         $surefireGoal = "org.apache.maven.plugins:maven-surefire-plugin:${SurefireVersion}:test"
         $surefireDisplay = $SurefireVersion
-    } elseif (Test-MavenPomDeclaresSurefire -ModuleDirs $moduleDirs) {
+    } elseif (Test-MavenPomDeclaresSurefire -ModuleDirs $surefireScopeDirs) {
         $surefireGoal = 'surefire:test'
         $surefireDisplay = 'pom-managed'
     } else {

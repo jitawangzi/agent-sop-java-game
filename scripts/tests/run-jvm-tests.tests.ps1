@@ -96,6 +96,7 @@ function Find-L1SopRoot {
         $candidates.Add($env:AI_SOP_L1_ROOT)
     }
     $candidates.Add((Join-Path (Split-Path -Parent $repoRoot) 'agent-sop'))
+    $candidates.Add((Join-Path (Split-Path -Parent $repoRoot) '.ai-sop'))
     foreach ($c in $candidates) {
         if (Test-Path -LiteralPath (Join-Path $c 'schemas/project-policy.schema.json') -PathType Leaf) {
             return [System.IO.Path]::GetFullPath($c)
@@ -232,8 +233,20 @@ try {
         if ([regex]::IsMatch($sample, $cfgTableRule.pattern)) { $cfgFpHit = $true }
     }
     Assert-True (-not $cfgFpHit) 'GAME_CONFIG_TABLE_CHANGE does not falsely match RestTemplate/JdbcTemplate/RedisTemplate/SecurityConfig'
-    Assert-True ([regex]::IsMatch('+++ b/game/gamedata/shop_table.csv', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE matches game config table file diff'
+    Assert-True (-not [regex]::IsMatch('+++ b/game/gamedata/shop_table.csv', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE must not falsely match +++ b/ diff headers'
     Assert-True ([regex]::IsMatch('+ ShopConfigManager.reload();', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE matches explicit game config manager'
+    Assert-True ([regex]::IsMatch('+ ItemTableLoader.loadAll();', $cfgTableRule.pattern)) 'GAME_CONFIG_TABLE_CHANGE matches game table loader code'
+
+    $currencyRule = @($stackPolicyObj.riskPatterns.custom | Where-Object { $_.trigger -eq 'GAME_CURRENCY_MUTATION' })[0]
+    Assert-True ([regex]::IsMatch('+ player.addGold(100);', $currencyRule.pattern)) 'GAME_CURRENCY_MUTATION matches verb-first Java currency mutation'
+    Assert-True ([regex]::IsMatch('+ wallet.deductDiamond(50);', $currencyRule.pattern)) 'GAME_CURRENCY_MUTATION matches verb-first deductDiamond'
+    Assert-True ([regex]::IsMatch('+ goldAdd(100);', $currencyRule.pattern)) 'GAME_CURRENCY_MUTATION still matches noun-first goldAdd'
+    Assert-True (-not [regex]::IsMatch('+++ b/src/main/java/GoldAddService.java', $currencyRule.pattern)) 'GAME_CURRENCY_MUTATION must not match +++ b/ diff header'
+
+    $statePat0 = $stackPolicyObj.riskPatterns.statePersistenceMutation[0]
+    Assert-True (-not [regex]::IsMatch('+ String s = player.getName().substring(0, 3);', $statePat0)) 'statePersistenceMutation must not falsely match substring'
+    Assert-True (-not [regex]::IsMatch('+ List<String> l = player.getItems().subList(0, 1);', $statePat0)) 'statePersistenceMutation must not falsely match subList'
+    Assert-True ([regex]::IsMatch('+ player.subtractGold(10);', $statePat0)) 'statePersistenceMutation matches subtractGold'
 
     $typeExtPatterns = @($stackPolicyObj.riskPatterns.typeExtension)
     $trivialSwitchHit = $false
@@ -774,6 +787,10 @@ exit 0
 
     # 6c3. Test-MavenPomDeclaresSurefire precision (profile / pluginManagement / 2.x vs 3.x)
     $runnerSource = [System.IO.File]::ReadAllText($runnerScript)
+    foreach ($fnName in @('Get-MavenModuleDirectories', 'Get-MavenSurefireScopeDirectories', 'Get-GradleSubprojectDirectories')) {
+        $fnMatch = [regex]::Match($runnerSource, "(?ms)function $fnName\s*\{.*?\n\}")
+        if ($fnMatch.Success) { . ([scriptblock]::Create($fnMatch.Value)) }
+    }
     $sfMatch = [regex]::Match($runnerSource, '(?ms)function Test-MavenPomDeclaresSurefire\s*\{.*?\n\}')
     Assert-True $sfMatch.Success 'Located Test-MavenPomDeclaresSurefire helper in run-jvm-tests.ps1'
     if ($sfMatch.Success) {
@@ -811,18 +828,69 @@ exit 0
         [System.IO.File]::WriteAllBytes((Join-Path $pomParentV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><pluginManagement><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></pluginManagement></build></project>'))
         [System.IO.File]::WriteAllBytes((Join-Path $pomChildV3Dir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>'))
         Assert-True (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomParentV3Dir, $pomChildV3Dir)) 'Parent <pluginManagement> Surefire 3.x + child versionless plugin must be respected'
+
+        # Versionless active Surefire plugin with NO <pluginManagement> must fall back to 3.5.2 (not Super POM 2.12.4)
+        $pomNoVerNoPmDir = Join-Path $tempRoot 'pom-nover-nopm'
+        [System.IO.Directory]::CreateDirectory($pomNoVerNoPmDir) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $pomNoVerNoPmDir 'pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><argLine>-Xmx1g</argLine></configuration></plugin></plugins></build></project>'))
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs @($pomNoVerNoPmDir))) 'Versionless Surefire without <pluginManagement> >=3 must fall back to 3.5.2'
+
+        # Sibling module with Surefire 3 must NOT leak into -Project target scope
+        $sibRoot = Join-Path $tempRoot 'pom-sibling-scope'
+        [System.IO.Directory]::CreateDirectory((Join-Path $sibRoot 'modA')) | Out-Null
+        [System.IO.Directory]::CreateDirectory((Join-Path $sibRoot 'modB')) | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $sibRoot 'pom.xml'), $utf8NoBom.GetBytes('<project><modules><module>modA</module><module>modB</module></modules></project>'))
+        [System.IO.File]::WriteAllBytes((Join-Path $sibRoot 'modA/pom.xml'), $utf8NoBom.GetBytes('<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></build></project>'))
+        [System.IO.File]::WriteAllBytes((Join-Path $sibRoot 'modB/pom.xml'), $utf8NoBom.GetBytes('<project></project>'))
+        $allSibDirs = @(Get-MavenModuleDirectories -RootDir $sibRoot -ExplicitProject 'modB')
+        $modBScope = @(Get-MavenSurefireScopeDirectories -RootDir $sibRoot -ExplicitProject 'modB' -AllModuleDirs $allSibDirs)
+        Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs $modBScope)) 'Unrelated sibling Surefire 3 must not affect -Project modB fallback decision'
+
+        # Gradle multiline include(...) and comments
+        $gradMultiDir = Join-Path $tempRoot 'gradle-multiline'
+        [System.IO.Directory]::CreateDirectory((Join-Path $gradMultiDir 'core')) | Out-Null
+        [System.IO.Directory]::CreateDirectory((Join-Path $gradMultiDir 'game')) | Out-Null
+        [System.IO.Directory]::CreateDirectory((Join-Path $gradMultiDir 'commented')) | Out-Null
+        $settingsMulti = @"
+rootProject.name = "multi-srv"
+// include(":commented")
+/* include(":commented") */
+include(
+    ":core",
+    ":game"
+)
+"@
+        [System.IO.File]::WriteAllBytes((Join-Path $gradMultiDir 'settings.gradle.kts'), $utf8NoBom.GetBytes($settingsMulti))
+        $gDirs = @(Get-GradleSubprojectDirectories -RootDir $gradMultiDir -ExplicitProject '')
+        $gNames = @($gDirs | ForEach-Object { Split-Path -Leaf $_ })
+        Assert-True (($gNames -contains 'core') -and ($gNames -contains 'game') -and ($gNames -notcontains 'commented')) 'Gradle multiline include(...) parsed and comments ignored' ($gNames -join ',')
+
+        # JUnit 5 @Nested class matching (OuterTest$InnerTests)
+        . (Join-Path $repoRoot 'scripts/jvm-test-evidence.ps1')
+        Assert-True (Test-JvmClassNameMatch -ActualClass 'com.example.OuterTest$InnerTests' -SelectorClass 'OuterTest') '@Nested class matches simple outer selector'
+        Assert-True (Test-JvmClassNameMatch -ActualClass 'com.example.OuterTest$InnerTests' -SelectorClass 'com.example.OuterTest') '@Nested class matches FQCN outer selector'
+        $nestedXmlDir = Join-Path $tempRoot 'nested-xml'
+        [System.IO.Directory]::CreateDirectory($nestedXmlDir) | Out-Null
+        $nestedXml = Join-Path $nestedXmlDir 'TEST-com.example.OuterTest.xml'
+        [System.IO.File]::WriteAllBytes($nestedXml, $utf8NoBom.GetBytes('<testsuite tests="1" failures="0" errors="0"><testcase classname="com.example.OuterTest$InnerTests" name="works()"/></testsuite>'))
+        $nestedEv = Assert-JvmTestEvidence -ReportFiles @(Get-Item -LiteralPath $nestedXml) -Before @{} -ExpectedTests @('com.example.OuterTest') -RequestedTestSelector 'OuterTest'
+        Assert-True ($nestedEv.Executed -eq 1) 'Assert-JvmTestEvidence accepts pure @Nested JUnit 5 test class'
     }
 
-    # 6c4. stack-policy.json structuralConfig matches .csv/.json/.tsv/.txt under gamedata/tables/configs/excel
+    # 6c4. stack-policy.json structuralConfig matches structural config diffs (Git + SVN) and leaves pure .csv to L1 numeric exemption
     $spObj = [System.IO.File]::ReadAllText($stackPolicyPath) | ConvertFrom-Json
-    $csvMatched = $false
+    $structMatched = $false
+    $csvBypassed = $false
     foreach ($pat in @($spObj.riskPatterns.structuralConfig)) {
-        if ("+++ b/gamedata/shop_table.csv" -match $pat -and "+++ b/configs/item.json" -match $pat -and "+++ b/tables/drop.tsv" -match $pat) {
-            $csvMatched = $true
-            break
+        if ("+++ b/configs/item.json" -match $pat -and "+++ tables/drop.xml" -match $pat) {
+            $structMatched = $true
+        }
+        if ("+++ b/gamedata/shop_table.csv" -match $pat) {
+            $csvBypassed = $true
         }
     }
-    Assert-True $csvMatched 'stack-policy.json structuralConfig matches text game config tables (.csv/.json/.tsv)'
+    Assert-True $structMatched 'stack-policy.json structuralConfig matches Git/SVN structural config diffs (.json/.xml)'
+    Assert-True (-not $csvBypassed) 'stack-policy.json structuralConfig does not blindly match .csv so L1 numeric-only CSV exemption stays effective'
 
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {

@@ -81,7 +81,7 @@ function Get-HostProjectMetadata {
             $mavenWindowsWrapper = './mvnw.bat'
         } elseif (Test-Path -LiteralPath (Join-Path $RootDir 'mvnw') -PathType Leaf) {
             $usesMavenWrapper = $true
-            $mavenWindowsWrapper = './mvnw'
+            $mavenWindowsWrapper = ''
         }
         $anchors.Add('pom.xml')
         try {
@@ -98,11 +98,15 @@ function Get-HostProjectMetadata {
             foreach ($pn in $pom.SelectNodes('/*[local-name()="project"]/*[local-name()="properties"]/*')) {
                 $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
             }
+            $activePlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
+            $managedPlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
             $jdkXPaths = @(
-                '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="release"]',
+                "$activePlugins/*[local-name()=`"release`"]",
+                "$managedPlugins/*[local-name()=`"release`"]",
                 '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.release"]',
                 '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="java.version"]',
-                '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="source"]',
+                "$activePlugins/*[local-name()=`"source`"]",
+                "$managedPlugins/*[local-name()=`"source`"]",
                 '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.source"]'
             )
             foreach ($xp in $jdkXPaths) {
@@ -145,8 +149,17 @@ function Get-HostProjectMetadata {
                 $raw = [System.IO.File]::ReadAllText($sp)
                 $rn = [regex]::Match($raw, '(?m)rootProject\.name\s*=\s*[''"]([^''"]+)[''"]')
                 if ($rn.Success) { $projectName = $rn.Groups[1].Value.Trim() }
-                foreach ($inc in [regex]::Matches($raw, '(?m)\binclude\s*\(?([^\r\n\)]+)\)?')) {
-                    foreach ($tok in [regex]::Matches($inc.Groups[1].Value, '[''"]([^''"]+)[''"]')) {
+                $noComments = [regex]::Replace($raw, '(?s)/\*.*?\*/', '')
+                $noComments = [regex]::Replace($noComments, '(?m)//[^\r\n]*', '')
+                $incArgLists = [System.Collections.Generic.List[string]]::new()
+                foreach ($inc in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
+                    $incArgLists.Add($inc.Groups[1].Value)
+                }
+                foreach ($inc in [regex]::Matches($noComments, '(?m)\binclude(?!\s*\()\s+([^\r\n]+)')) {
+                    $incArgLists.Add($inc.Groups[1].Value)
+                }
+                foreach ($incArgs in $incArgLists) {
+                    foreach ($tok in [regex]::Matches($incArgs, '[''"]([^''"]+)[''"]')) {
                         $m = $tok.Groups[1].Value.Trim().TrimStart(':')
                         if (-not [string]::IsNullOrWhiteSpace($m) -and -not $modules.Contains($m)) {
                             $modules.Add($m)
@@ -271,9 +284,9 @@ foreach ($mf in $markdownFiles) {
 
 # 4. 幂等生成 project-policy.json（基于 templates/ai-workspace/context/project-policy.json 单一真源，严格满足 project-policy.schema.json）
 $policyTemplateRaw = Render-TemplateContent -TemplateFileName 'project-policy.json' -Tokens $tokens
-$policyDoc = $policyTemplateRaw | ConvertFrom-Json -AsHashtable
+$policyDoc = $policyTemplateRaw | ConvertFrom-Json
 if ($CollaborationMode -eq 'Solo') {
-    $policyDoc['vcsDeliveryPolicy'] = [ordered]@{
+    $policyDoc.vcsDeliveryPolicy = [pscustomobject][ordered]@{
         collaborationMode = 'solo-unreviewed'
         hostCode          = 'auto-push'
         aiWorkspace       = 'shared-repo'
@@ -287,26 +300,26 @@ if (Write-Utf8LfFile -Path $policyPath -Content ($policyDoc | ConvertTo-Json -De
 
 # 5. 幂等生成 verification-commands.json（基于 templates/ai-workspace/context/verification-commands.json 单一真源，按构建工具适配）
 $vcTemplateRaw = Render-TemplateContent -TemplateFileName 'verification-commands.json' -Tokens $tokens
-$verificationCommandsDoc = $vcTemplateRaw | ConvertFrom-Json -AsHashtable
+$verificationCommandsDoc = $vcTemplateRaw | ConvertFrom-Json
 if ($meta.BuildTool -eq 'Gradle') {
     $compileCmdLine = if ($meta.UsesGradleWrapper) {
-        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g compileJava; exit `$LASTEXITCODE"
+        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './gradlew.bat' -PathType Leaf) { './gradlew.bat' } else { 'gradle' } } else { if (Test-Path -LiteralPath './gradlew' -PathType Leaf) { './gradlew' } else { 'gradle' } }; & `$g compileJava; exit `$LASTEXITCODE"
     } else {
         "`$ErrorActionPreference='Stop'; & gradle compileJava; exit `$LASTEXITCODE"
     }
     $compileTestsCmdLine = if ($meta.UsesGradleWrapper) {
-        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { './gradlew.bat' } else { './gradlew' }; & `$g testClasses; exit `$LASTEXITCODE"
+        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './gradlew.bat' -PathType Leaf) { './gradlew.bat' } else { 'gradle' } } else { if (Test-Path -LiteralPath './gradlew' -PathType Leaf) { './gradlew' } else { 'gradle' } }; & `$g testClasses; exit `$LASTEXITCODE"
     } else {
         "`$ErrorActionPreference='Stop'; & gradle testClasses; exit `$LASTEXITCODE"
     }
-    $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
-    $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
+    $verificationCommandsDoc.commands.compile.arguments = @('-NoProfile', '-Command', $compileCmdLine)
+    $verificationCommandsDoc.commands.'compile-tests'.arguments = @('-NoProfile', '-Command', $compileTestsCmdLine)
 } elseif ($meta.BuildTool -eq 'Maven' -and $meta.UsesMavenWrapper) {
-    $winMvnw = if (-not [string]::IsNullOrWhiteSpace($meta.MavenWindowsWrapper)) { $meta.MavenWindowsWrapper } else { './mvnw.cmd' }
-    $compileCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnw' } } else { './mvnw' }; & `$m -B '-DskipTests' compile; exit `$LASTEXITCODE"
-    $compileTestsCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnw' } } else { './mvnw' }; & `$m -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
-    $verificationCommandsDoc['commands']['compile']['arguments'] = @('-NoProfile', '-Command', $compileCmdLine)
-    $verificationCommandsDoc['commands']['compile-tests']['arguments'] = @('-NoProfile', '-Command', $compileTestsCmdLine)
+    $winMvnFallback = if (-not [string]::IsNullOrWhiteSpace($meta.MavenWindowsWrapper)) { $meta.MavenWindowsWrapper } else { 'mvn' }
+    $compileCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnFallback' } } else { if (Test-Path -LiteralPath './mvnw' -PathType Leaf) { './mvnw' } else { 'mvn' } }; & `$m -B '-DskipTests' compile; exit `$LASTEXITCODE"
+    $compileTestsCmdLine = "`$ErrorActionPreference='Stop'; `$m = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './mvnw.cmd' -PathType Leaf) { './mvnw.cmd' } elseif (Test-Path -LiteralPath './mvnw.bat' -PathType Leaf) { './mvnw.bat' } else { '$winMvnFallback' } } else { if (Test-Path -LiteralPath './mvnw' -PathType Leaf) { './mvnw' } else { 'mvn' } }; & `$m -B '-DskipTests' test-compile; exit `$LASTEXITCODE"
+    $verificationCommandsDoc.commands.compile.arguments = @('-NoProfile', '-Command', $compileCmdLine)
+    $verificationCommandsDoc.commands.'compile-tests'.arguments = @('-NoProfile', '-Command', $compileTestsCmdLine)
 }
 $vcPath = Join-Path $contextDir 'verification-commands.json'
 if (Write-Utf8LfFile -Path $vcPath -Content ($verificationCommandsDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
@@ -441,6 +454,16 @@ if ($missingEntries.Count -gt 0) {
     $gitignoreUpdated = $true
 }
 
+$nextSteps = @()
+if ($CollaborationMode -eq 'Team') {
+    if (-not (Test-Path -LiteralPath (Join-Path $ws '.ai-workspace/.git'))) {
+        $nextSteps += 'Initialize or clone the team L3 workspace repository into .ai-workspace/'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $ws '.ai-specs/.git'))) {
+        $nextSteps += 'Initialize or clone the team specs repository into .ai-specs/ (resolves Doctor SPECS_IGNORED warning)'
+    }
+}
+
 Write-Output ([ordered]@{
     status              = 'OK'
     stack               = 'agent-sop-java-game'
@@ -454,4 +477,6 @@ Write-Output ([ordered]@{
     createdFiles        = $createdFiles.ToArray()
     gitignoreUpdated    = $gitignoreUpdated
     gitignoreAddedCount = $missingEntries.Count
+    nextSteps           = $nextSteps
 } | ConvertTo-Json -Depth 6)
+exit 0

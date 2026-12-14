@@ -8,48 +8,48 @@
   ],
   "riskPatterns": {
     "statePersistenceMutation": [
-      "(?im)^\\+\\s*.*?\\b(?:player|role|guild|club|alliance|account|hero|character)\\s*\\.\\s*(?:get\\w+\\(\\)\\s*\\.\\s*)?(?:set|add|sub|cost|reduce|consume|deduct|modify|reset|grant|pay|spend|give|clear|charge|claim|refresh)\\w*\\b",
-      "(?im)^\\+\\s*.*?\\b(?:addResources?|delResources?|deductResources?|costResources?|grantReward|sendReward|addCurrency|deductCurrency|modifyCurrency|consumeItem|addItem|removeItem)\\b",
-      "(?im)^\\+\\s*.*?\\b(?:resetDaily|resetWeekly|resetMonthly|resetCycle|refreshDay|lazyReset|tryReset)\\w*\\b",
-      "(?im)^\\+\\s*.*?\\b\\w*(?:Dao|Repository|Repo|Mapper|Module|Entity|Store|Cache|Manager|Service)\\s*\\.\\s*(?:save|saveOrUpdate|saveAll|insert|update|upsert|delete|remove|persist|merge|flush|markDirty|dirty)\\w*\\b"
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:player|role|guild|club|alliance|account|hero|character)\\s*\\.\\s*(?:get\\w+\\(\\)\\s*\\.\\s*)?(?:set|add|sub(?!string\\b|List\\b|Sequence\\b|mit\\b|scribe\\b|Set\\b|Map\\b|Array\\b)|cost|reduce|consume|deduct|modify|reset|grant|pay|spend|give|clear|charge|claim|refresh)\\w*\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:addResources?|delResources?|deductResources?|costResources?|grantReward|sendReward|addCurrency|deductCurrency|modifyCurrency|consumeItem|addItem|removeItem)\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:resetDaily|resetWeekly|resetMonthly|resetCycle|refreshDay|lazyReset|tryReset)\\w*\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b\\w*(?:Dao|Repository|Repo|Mapper|Module|Entity|Store|Cache|Manager|Service)\\s*\\.\\s*(?:save|saveOrUpdate|saveAll|insert|update|upsert|delete|remove|persist|merge|flush|markDirty|dirty)\\w*\\b"
     ],
     "typeExtension": [
-      "(?im)^\\+\\s*.*?\\bswitch\\s*\\([^\\r\\n)]*(?:Type|Kind|Mode|Category|Action|Opcode|MsgId|Activity|Reward|Shop|Gift|Task|Event)[^\\r\\n)]*\\)",
-      "(?im)^\\+\\s*.*?\\bcase\\s+[A-Z0-9_]*(?:TYPE|KIND|MODE|ACTIVITY|SHOP|GIFT|REWARD|PAY|TASK|EVENT)[A-Z0-9_]*\\s*:",
-      "(?im)^\\+\\s*.*?@[A-Za-z0-9_]*(?:Type|Strategy|Handler)\\s*\\("
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\bswitch\\s*\\([^\\r\\n)]*(?:Type|Kind|Mode|Category|Action|Opcode|MsgId|Activity|Reward|Shop|Gift|Task|Event)[^\\r\\n)]*\\)",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\bcase\\s+[A-Z0-9_]*(?:TYPE|KIND|MODE|ACTIVITY|SHOP|GIFT|REWARD|PAY|TASK|EVENT)[A-Z0-9_]*\\s*:",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?@[A-Za-z0-9_]*(?:Type|Strategy|Handler)\\s*\\("
     ],
     "publicRouting": [
-      "(?im)^\\+\\s*.*?\\b(?:registerHandler|putInvoker|registerMessage|registerProtocol|addRoute|registerRpc)\\b",
-      "(?im)^\\+\\s*.*?@(?:MessageMapping|RequestMapping|PostMapping|GetMapping|ProtocolHandler|RpcService)\\b"
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:registerHandler|putInvoker|registerMessage|registerProtocol|addRoute|registerRpc)\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?@(?:MessageMapping|RequestMapping|PostMapping|GetMapping|ProtocolHandler|RpcService)\\b"
     ],
     "compatConcurrency": [
-      "(?im)^\\+\\s*.*?\\b(?:synchronized|ReentrantLock|StampedLock|ReadWriteLock|CompletableFuture|ExecutorService|ScheduledExecutorService|ConcurrentHashMap|Atomic(?:Integer|Long|Boolean|Reference))\\b",
-      "(?im)^\\+\\s*.*?\\b(?:crossServer|remoteCall|rpcProxy|requestRemote|clusterCall|distributedLock|redisLock)\\w*\\b"
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:synchronized|ReentrantLock|StampedLock|ReadWriteLock|CompletableFuture|ExecutorService|ScheduledExecutorService|ConcurrentHashMap|Atomic(?:Integer|Long|Boolean|Reference))\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:crossServer|remoteCall|rpcProxy|requestRemote|clusterCall|distributedLock|redisLock)\\w*\\b"
     ],
     "structuralConfig": [
-      "(?im)^\\+\\s*.*?\\b(?:serialVersionUID|@Transient|@JsonProperty|@JsonIgnore|@Column|@Table|@Document|@Field)\\b",
-      "(?im)^\\+\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
-      "(?im)^(?:\\+\\+\\+\\s+b/|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:csv|xml|json|xlsx|tsv|txt|bytes|bin)\\b"
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:serialVersionUID|@Transient|@JsonProperty|@JsonIgnore|@Column|@Table|@Document|@Field)\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
+      "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:xml|json|xlsx|bytes|bin|proto|properties|ya?ml)\\b"
     ],
     "custom": [
       {
         "trigger": "GAME_CURRENCY_MUTATION",
-        "pattern": "(?im)^\\+\\s*.*?\\b(?:gold|diamond|gem|coin|voucher|token|ticket|stamina|energy|currency|money|point|score)(?:Add|Cost|Deduct|Consume|Spend|Pay|Grant|Set|Modify|Change)\\w*\\b",
+        "pattern": "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:(?:gold|diamond|gem|coin|voucher|token|ticket|stamina|energy|currency|money|point|score)(?:Add|Cost|Deduct|Consume|Spend|Pay|Grant|Set|Modify|Change)\\w*|(?:add|sub(?:tract)?|cost|deduct|consume|spend|pay|grant|set|modify|change)(?:Gold|Diamond|Gem|Coin|Voucher|Token|Ticket|Stamina|Energy|Currency|Money|Point|Score)\\w*)\\b",
         "detail": "Detected currency or resource mutation on Java game server path; verify atomic pre-check, idempotency, and persistence closure."
       },
       {
         "trigger": "GAME_CYCLE_RESET",
-        "pattern": "(?im)^\\+\\s*.*?\\b(?:isSameDay|isSameWeek|isSameMonth|nextDayStart|resetTime|lastReset|refreshDay|businessDay|cycleId|seasonId)\\b",
+        "pattern": "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:isSameDay|isSameWeek|isSameMonth|nextDayStart|resetTime|lastReset|refreshDay|businessDay|cycleId|seasonId)\\b",
         "detail": "Detected periodic or cycle boundary logic; verify write-entry defensive reset and persisted cycle state."
       },
       {
         "trigger": "GAME_CROSS_SERVER_BOUNDARY",
-        "pattern": "(?im)^\\+\\s*.*?\\b(?:CrossServer|LoginServer|GameServer|WorldServer|RemoteProxy|EventBus|RpcClient|CrossActivity|CrossGuild|CrossRank)\\b",
+        "pattern": "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:CrossServer|LoginServer|GameServer|WorldServer|RemoteProxy|EventBus|RpcClient|CrossActivity|CrossGuild|CrossRank)\\b",
         "detail": "Detected cross-node or cross-server boundary interaction; verify thread handback, timeout, and partial-failure compensation."
       },
       {
         "trigger": "GAME_CONFIG_TABLE_CHANGE",
-        "pattern": "(?im)^\\+\\s*.*?\\b(?:Game|Item|Drop|Shop|Gift|Activity|Task|Quest|Skill|Buff|Monster|Hero|Level|Stage|Reward|Rank|Guild|Mail|Battle|Pay|Recharge)\\w*(?:Config|Cfg|Table|Data)(?:Manager|Loader|Registry|Repo)?\\b",
+        "pattern": "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:Game|Item|Drop|Shop|Gift|Activity|Task|Quest|Skill|Buff|Monster|Hero|Level|Stage|Reward|Rank|Guild|Mail|Battle|Pay|Recharge)\\w*(?:Config|Cfg|Table|Data)(?:Manager|Loader|Registry|Repo)?\\b",
         "detail": "Detected game-table loader/config-manager code change; verify full-table matrix coverage and missing-ID compatibility."
       }
     ]

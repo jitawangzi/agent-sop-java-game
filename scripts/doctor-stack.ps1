@@ -99,13 +99,18 @@ function Get-HostTargetJdkInfo {
                 $props[$pn.LocalName] = ([string]$pn.InnerText).Trim()
             }
 
+            $activePlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
+            $managedPlugins = '/*[local-name()="project"]/*[local-name()="build"]/*[local-name()="pluginManagement"]/*[local-name()="plugins"]/*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]'
             $candidates = @(
-                @{ Source = 'pom.xml:maven-compiler-plugin/release'; XPath = '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="release"]' },
+                @{ Source = 'pom.xml:maven-compiler-plugin/release'; XPath = "$activePlugins/*[local-name()=`"release`"]" },
+                @{ Source = 'pom.xml:pluginManagement/maven-compiler-plugin/release'; XPath = "$managedPlugins/*[local-name()=`"release`"]" },
                 @{ Source = 'pom.xml:maven.compiler.release';        XPath = '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.release"]' },
                 @{ Source = 'pom.xml:java.version';                  XPath = '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="java.version"]' },
-                @{ Source = 'pom.xml:maven-compiler-plugin/source';  XPath = '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="source"]' },
+                @{ Source = 'pom.xml:maven-compiler-plugin/source';  XPath = "$activePlugins/*[local-name()=`"source`"]" },
+                @{ Source = 'pom.xml:pluginManagement/maven-compiler-plugin/source'; XPath = "$managedPlugins/*[local-name()=`"source`"]" },
                 @{ Source = 'pom.xml:maven.compiler.source';         XPath = '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.source"]' },
-                @{ Source = 'pom.xml:maven-compiler-plugin/target';  XPath = '//*[local-name()="plugin"][*[local-name()="artifactId" and normalize-space(text())="maven-compiler-plugin"]]/*[local-name()="configuration"]/*[local-name()="target"]' },
+                @{ Source = 'pom.xml:maven-compiler-plugin/target';  XPath = "$activePlugins/*[local-name()=`"target`"]" },
+                @{ Source = 'pom.xml:pluginManagement/maven-compiler-plugin/target'; XPath = "$managedPlugins/*[local-name()=`"target`"]" },
                 @{ Source = 'pom.xml:maven.compiler.target';         XPath = '/*[local-name()="project"]/*[local-name()="properties"]/*[local-name()="maven.compiler.target"]' }
             )
 
@@ -123,9 +128,9 @@ function Get-HostTargetJdkInfo {
                     }
                 }
             }
-            return [pscustomobject]@{ BuildTool = 'Maven'; Major = $null; Raw = ''; Source = 'pom.xml' }
+            return [pscustomobject]@{ BuildTool = 'Maven'; Major = $null; Raw = ''; Source = 'pom.xml'; ParseError = '' }
         } catch {
-            return [pscustomobject]@{ BuildTool = 'Maven'; Major = $null; Raw = ''; Source = "pom.xml (parse error: $($_.Exception.Message))" }
+            return [pscustomobject]@{ BuildTool = 'Maven'; Major = $null; Raw = ''; Source = "pom.xml (parse error: $($_.Exception.Message))"; ParseError = $_.Exception.Message }
         }
     }
 
@@ -263,17 +268,21 @@ if ($null -ne $hostJdk.Major) {
         }
     }
 } else {
-    $note = if ($hostJdk.BuildTool -eq 'None') {
-        "WARN: no pom.xml or build.gradle* found in $ws"
+    if ($hostJdk.PSObject.Properties['ParseError'] -and -not [string]::IsNullOrWhiteSpace([string]$hostJdk.ParseError)) {
+        Add-StackCheck -Name 'JDK Version Match' -Pass $false "POM_PARSE_ERROR: failed to parse pom.xml: $($hostJdk.ParseError)"
     } else {
-        "no explicit target JDK declared in $($hostJdk.Source); active javac=JDK $javacMajor"
+        $note = if ($hostJdk.BuildTool -eq 'None') {
+            "WARN: no pom.xml or build.gradle* found in $ws"
+        } else {
+            "no explicit target JDK declared in $($hostJdk.Source); active javac=JDK $javacMajor"
+        }
+        Add-StackCheck -Name 'JDK Version Match' -Pass $true $note
     }
-    Add-StackCheck -Name 'JDK Version Match' -Pass $true $note
 }
 
 # --- 3. 构建工具可用性（Maven / Gradle） ---
 if ($hostJdk.BuildTool -eq 'Maven') {
-    $mvnwNames = if ([System.OperatingSystem]::IsWindows()) { @('mvnw.cmd', 'mvnw.bat', 'mvnw') } else { @('mvnw', 'mvnw.cmd') }
+    $mvnwNames = if ([System.OperatingSystem]::IsWindows()) { @('mvnw.cmd', 'mvnw.bat') } else { @('mvnw') }
     $mvnExec = $null
     $mvnOrigin = ''
     foreach ($mn in $mvnwNames) {
@@ -294,6 +303,7 @@ if ($hostJdk.BuildTool -eq 'Maven') {
     if ([string]::IsNullOrWhiteSpace($mvnExec)) {
         Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false 'MAVEN_UNAVAILABLE: neither mvnw/mvnw.cmd nor mvn found on PATH'
     } else {
+        Push-Location $ws
         try {
             $mvnOut = (& $mvnExec -version 2>&1) | Out-String
             $mvnCode = $LASTEXITCODE
@@ -305,10 +315,12 @@ if ($hostJdk.BuildTool -eq 'Maven') {
             }
         } catch {
             Add-StackCheck -Name 'Build Tool (Maven)' -Pass $false "MAVEN_EXEC_ERROR: $($_.Exception.Message)"
+        } finally {
+            Pop-Location
         }
     }
 } elseif ($hostJdk.BuildTool -eq 'Gradle') {
-    $gradlewNames = if ([System.OperatingSystem]::IsWindows()) { @('gradlew.bat', 'gradlew') } else { @('gradlew', 'gradlew.bat') }
+    $gradlewNames = if ([System.OperatingSystem]::IsWindows()) { @('gradlew.bat') } else { @('gradlew') }
     $gradleExec = $null
     $gradleOrigin = ''
     foreach ($gn in $gradlewNames) {
@@ -329,6 +341,7 @@ if ($hostJdk.BuildTool -eq 'Maven') {
     if ([string]::IsNullOrWhiteSpace($gradleExec)) {
         Add-StackCheck -Name 'Build Tool (Gradle)' -Pass $false 'GRADLE_UNAVAILABLE: neither gradlew/gradlew.bat nor gradle found'
     } else {
+        Push-Location $ws
         try {
             $gOut = (& $gradleExec --version 2>&1) | Out-String
             $gCode = $LASTEXITCODE
@@ -343,15 +356,22 @@ if ($hostJdk.BuildTool -eq 'Maven') {
             }
         } catch {
             Add-StackCheck -Name 'Build Tool (Gradle)' -Pass $false "GRADLE_EXEC_ERROR: $($_.Exception.Message)"
+        } finally {
+            Pop-Location
         }
     }
 } else {
     Add-StackCheck -Name 'Build Tool' -Pass $true 'WARN: no Maven or Gradle build file detected'
 }
 
-# --- 输出与退出码 ---
+# --- 输出与退出码（FAIL 与 WARN 置前，防止 L1 摘要截断吞掉失败或告警信息） ---
 $failCount = 0
-foreach ($r in $results) {
+$orderedResults = @(
+    @($results | Where-Object { -not $_.Pass }) +
+    @($results | Where-Object { $_.Pass -and $_.Detail -match '^WARN:' }) +
+    @($results | Where-Object { $_.Pass -and $_.Detail -notmatch '^WARN:' })
+)
+foreach ($r in $orderedResults) {
     if (-not $r.Pass) { $failCount++ }
     $tag = if (-not $r.Pass) { 'FAIL' } elseif ($r.Detail -match '^WARN:') { 'WARN' } else { 'PASS' }
     Write-Output ("[{0}] {1,-22} {2}" -f $tag, $r.Name, $r.Detail)
