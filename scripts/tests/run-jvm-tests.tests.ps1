@@ -895,15 +895,14 @@ include(
     Assert-True $structMatched 'stack-policy.json structuralConfig matches Git/SVN structural config diffs (.json/.xml)'
     Assert-True (-not $csvBypassed) 'stack-policy.json structuralConfig does not blindly match .csv so L1 numeric-only CSV exemption stays effective'
 
-    # 6c5. Round-2 regressions: @Annotation structuralConfig, Java generics non-FP, active 2.x overrides managed 3.x, Gradle multi-module --tests
-    $annPat = $spObj.riskPatterns.structuralConfig[0]
-    $xmlPat = $spObj.riskPatterns.structuralConfig[1]
-    Assert-True ([regex]::IsMatch('+ @JsonProperty("gold")', $annPat)) 'structuralConfig[0] matches @JsonProperty annotation'
-    Assert-True ([regex]::IsMatch('+ @Column(name = "id")', $annPat)) 'structuralConfig[0] matches @Column annotation'
-    Assert-True ([regex]::IsMatch('+ private static final long serialVersionUID = 1L;', $annPat)) 'structuralConfig[0] matches serialVersionUID'
-    Assert-True (-not [regex]::IsMatch('+ private List<Module> modules;', $xmlPat)) 'structuralConfig[1] does not falsely match Java generic List<Module>'
-    Assert-True (-not [regex]::IsMatch('+ Optional<Plugin> p = find();', $xmlPat)) 'structuralConfig[1] does not falsely match Optional<Plugin>'
-    Assert-True ([regex]::IsMatch('+ <module>game</module>', $xmlPat)) 'structuralConfig[1] still matches lowercase Maven <module>'
+    # 6c5. Round-2/17 regressions: @Annotation in compatConcurrency, pom.xml-anchored structuralConfig, Java generics non-FP, active 2.x overrides managed 3.x
+    $annPat = $spObj.riskPatterns.compatConcurrency[2]
+    $xmlPat = $spObj.riskPatterns.structuralConfig[0]
+    Assert-True ([regex]::IsMatch('+ @JsonProperty("gold")', $annPat)) 'compatConcurrency[2] matches @JsonProperty annotation'
+    Assert-True ([regex]::IsMatch('+ @Column(name = "id")', $annPat)) 'compatConcurrency[2] matches @Column annotation'
+    Assert-True (-not [regex]::IsMatch("+++ b/pom.xml`n+ private List<Module> modules;", $xmlPat)) 'structuralConfig[0] does not falsely match Java generic List<Module>'
+    Assert-True (-not [regex]::IsMatch("+++ b/pom.xml`n+ Optional<Plugin> p = find();", $xmlPat)) 'structuralConfig[0] does not falsely match Optional<Plugin>'
+    Assert-True ([regex]::IsMatch("+++ b/pom.xml`n+ <module>game</module>", $xmlPat)) 'structuralConfig[0] matches lowercase Maven <module> inside pom.xml diff'
     $casePat = $spObj.riskPatterns.typeExtension[1]
     Assert-True ([regex]::IsMatch('+ case RewardType.NEW -> handle();', $casePat)) 'typeExtension matches Java 14+ arrow case with enum prefix'
 
@@ -1128,6 +1127,49 @@ exit 0
     } else {
         Assert-True ($rInitGradBat.ExitCode -eq 0 -and $gradToolingText -match '\./gradlew') 'init-host uses ./gradlew in project-tooling.md on POSIX' $gradToolingText
     }
+
+    # 6c9. Round-17 regressions: Gradle leading/trailing slash -Project report discovery, stack-policy structuralConfig doc isolation, Gradle classes & T4 nextSteps hint
+    $gradExplicitOnlyDir = Join-Path $tempRoot 'gradle-explicit-slash-only'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradExplicitOnlyDir 'services/game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradExplicitOnlyDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'explicit-only'`n"))
+    $mockExplicitGradlePs = Join-Path $gradExplicitOnlyDir 'mock-explicit-gradle.ps1'
+    [System.IO.File]::WriteAllBytes($mockExplicitGradlePs, $utf8NoBom.GetBytes($mockNestedGradleBody))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradExplicitOnlyDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockExplicitGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradExplicitOnlyDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockExplicitGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rGradLeadTrailSlash = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradExplicitOnlyDir, '-Project', '/services/game/')
+    Assert-True ($rGradLeadTrailSlash.ExitCode -eq 0) 'run-jvm-tests discovers Gradle JUnit XML reports when -Project has leading/trailing slashes (/services/game/)' $rGradLeadTrailSlash.Output
+    $rGradBackslash = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradExplicitOnlyDir, '-Project', '\services\game\')
+    Assert-True ($rGradBackslash.ExitCode -eq 0) 'run-jvm-tests discovers Gradle JUnit XML reports when -Project uses backslashes (\services\game\)' $rGradBackslash.Output
+
+    $policyObj = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($stackPolicyPath))
+    $mdDocDiff = "diff --git a/docs/guide.md b/docs/guide.md`n--- a/docs/guide.md`n+++ b/docs/guide.md`n@@ -1 +1,3 @@`n+Use @Table, @Column, @JsonProperty and serialVersionUID carefully.`n+Add <dependency> and <release>21</release> in Maven.`n"
+    $pomMdDiff = "diff --git a/docs/pom.xml.md b/docs/pom.xml.md`n--- a/docs/pom.xml.md`n+++ b/docs/pom.xml.md`n@@ -1 +1,2 @@`n+<dependency><artifactId>demo</artifactId></dependency>`n"
+    $pomRealDiff = "diff --git a/game/pom.xml b/game/pom.xml`n--- a/game/pom.xml`n+++ b/game/pom.xml`n@@ -1 +1,2 @@`n+  <dependency><artifactId>demo</artifactId></dependency>`n"
+    $javaAnnoDiff = "diff --git a/game/src/Foo.java b/game/src/Foo.java`n--- a/game/src/Foo.java`n+++ b/game/src/Foo.java`n@@ -1 +1,2 @@`n+  @Column(name = `"gold`")`n"
+    $mdHitStruct = $false
+    foreach ($p in @($policyObj.riskPatterns.structuralConfig)) { if ($mdDocDiff -match $p) { $mdHitStruct = $true } }
+    Assert-True (-not $mdHitStruct) 'stack-policy structuralConfig must not false-trigger on Markdown docs mentioning @Table or <dependency>' ''
+    $pomMdHitStruct = $false
+    foreach ($p in @($policyObj.riskPatterns.structuralConfig)) { if ($pomMdDiff -match $p) { $pomMdHitStruct = $true } }
+    Assert-True (-not $pomMdHitStruct) 'stack-policy structuralConfig must not false-trigger on pom.xml.md docs' ''
+    $pomRealHitStruct = $false
+    foreach ($p in @($policyObj.riskPatterns.structuralConfig)) { if ($pomRealDiff -match $p) { $pomRealHitStruct = $true } }
+    Assert-True $pomRealHitStruct 'stack-policy structuralConfig matches real pom.xml <dependency> addition' ''
+    $javaAnnoHitCompat = $false
+    foreach ($p in @($policyObj.riskPatterns.compatConcurrency)) { if ($javaAnnoDiff -match $p) { $javaAnnoHitCompat = $true } }
+    Assert-True $javaAnnoHitCompat 'stack-policy compatConcurrency matches JPA/Jackson annotations in code diff' ''
+
+    $gradVcText = [System.IO.File]::ReadAllText((Join-Path $gradNestedDir '.ai-workspace/context/verification-commands.json'))
+    Assert-True (($gradVcText -match '\bclasses\b') -and ($gradVcText -notmatch '\bcompileJava\b')) 'init-host generates Gradle classes task instead of compileJava in verification-commands.json' $gradVcText
+    Assert-True (($gradToolingText -match '\bclasses\b') -and ($gradToolingText -notmatch '\bcompileJava\b')) 'init-host generates Gradle classes task instead of compileJava in project-tooling.md' $gradToolingText
+    $initGradJson = $rInitGradBat.Output | ConvertFrom-Json
+    Assert-True ((@($initGradJson.nextSteps) -join "`n") -match 'tierGates\.T4\.requiredBatches') 'init-host nextSteps reminds user about optional T4 gate configuration' ($rInitGradBat.Output)
 
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {

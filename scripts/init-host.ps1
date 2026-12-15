@@ -403,7 +403,7 @@ $mavenWrapperBin = if ($meta.UsesMavenWrapper) {
 } else { '' }
 
 $compileCmdText = if ($meta.BuildTool -eq 'Gradle') {
-    if ($meta.UsesGradleWrapper) { "$gradleWrapperBin compileJava" } else { 'gradle compileJava' }
+    if ($meta.UsesGradleWrapper) { "$gradleWrapperBin classes" } else { 'gradle classes' }
 } elseif ($meta.UsesMavenWrapper) {
     "$mavenWrapperBin -B -DskipTests compile"
 } else {
@@ -468,9 +468,9 @@ $vcTemplateRaw = Render-TemplateContent -TemplateFileName 'verification-commands
 $verificationCommandsDoc = $vcTemplateRaw | ConvertFrom-Json
 if ($meta.BuildTool -eq 'Gradle') {
     $compileCmdLine = if ($meta.UsesGradleWrapper) {
-        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './gradlew.bat' -PathType Leaf) { './gradlew.bat' } else { 'gradle' } } else { if (Test-Path -LiteralPath './gradlew' -PathType Leaf) { './gradlew' } else { 'gradle' } }; & `$g compileJava; exit `$LASTEXITCODE"
+        "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './gradlew.bat' -PathType Leaf) { './gradlew.bat' } else { 'gradle' } } else { if (Test-Path -LiteralPath './gradlew' -PathType Leaf) { './gradlew' } else { 'gradle' } }; & `$g classes; exit `$LASTEXITCODE"
     } else {
-        "`$ErrorActionPreference='Stop'; & gradle compileJava; exit `$LASTEXITCODE"
+        "`$ErrorActionPreference='Stop'; & gradle classes; exit `$LASTEXITCODE"
     }
     $compileTestsCmdLine = if ($meta.UsesGradleWrapper) {
         "`$ErrorActionPreference='Stop'; `$g = if ([System.OperatingSystem]::IsWindows()) { if (Test-Path -LiteralPath './gradlew.bat' -PathType Leaf) { './gradlew.bat' } else { 'gradle' } } else { if (Test-Path -LiteralPath './gradlew' -PathType Leaf) { './gradlew' } else { 'gradle' } }; & `$g testClasses; exit `$LASTEXITCODE"
@@ -684,6 +684,18 @@ if ($CollaborationMode -eq 'Team') {
     if (-not (Test-Path -LiteralPath (Join-Path $ws '.ai-specs/.git'))) {
         $nextSteps += 'Initialize or clone the team specs repository into .ai-specs/ (resolves Doctor SPECS_IGNORED warning)'
     }
+}
+$hasT4Batches = $false
+if (Test-Path -LiteralPath $vcPath -PathType Leaf) {
+    try {
+        $existingVc = Get-Content -LiteralPath $vcPath -Raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -ne $existingVc -and $null -ne $existingVc.tierGates -and $null -ne $existingVc.tierGates.T4 -and @($existingVc.tierGates.T4.requiredBatches).Count -gt 0) {
+            $hasT4Batches = $true
+        }
+    } catch {}
+}
+if (-not $hasT4Batches) {
+    $nextSteps += 'Optional T4 gate: configure tierGates.T4.requiredBatches in .ai-workspace/context/verification-commands.json before running T4 tasks (otherwise T4 Complete fails closed with T4_HOST_GATES_UNCONFIGURED; see .ai-stack/README.md)'
 }
 
 Write-Output ([ordered]@{

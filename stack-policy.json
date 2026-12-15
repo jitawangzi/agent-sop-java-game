@@ -24,11 +24,11 @@
     ],
     "compatConcurrency": [
       "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:synchronized|ReentrantLock|StampedLock|ReadWriteLock|CompletableFuture|ExecutorService|ScheduledExecutorService|ConcurrentHashMap|Atomic(?:Integer|Long|Boolean|Reference))\\b",
-      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:crossServer|remoteCall|rpcProxy|requestRemote|clusterCall|distributedLock|redisLock)\\w*\\b"
+      "(?im)^\\+(?!\\+\\+)\\s*.*?\\b(?:crossServer|remoteCall|rpcProxy|requestRemote|clusterCall|distributedLock|redisLock)\\w*\\b",
+      "(?im)^\\+(?!\\+\\+)\\s*.*?@(?:Transient|JsonProperty|JsonIgnore|Column|Table|Document|Field)\\b"
     ],
     "structuralConfig": [
-      "(?im)^\\+(?!\\+\\+)\\s*.*?(?:\\bserialVersionUID\\b|@(?:Transient|JsonProperty|JsonIgnore|Column|Table|Document|Field)\\b)",
-      "(?m)^\\+(?!\\+\\+)\\s*.*?<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>",
+      "(?ims)^\\+\\+\\+\\s+(?:b/)?[^\\r\\n]*pom\\.xml(?:\\s|$)(?:(?!^(?:diff --git |\\+\\+\\+\\s)).)*?^\\+(?!\\+\\+)[^\\r\\n]*(?-i:<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>)",
       "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:xml|json|xlsx|bytes|bin|proto|properties|ya?ml)\\b"
     ],
     "custom": [

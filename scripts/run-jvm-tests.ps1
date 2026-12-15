@@ -485,7 +485,7 @@ function Get-GradleSubprojectDirectories {
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitProject)) {
         foreach ($p in ($ExplicitProject -split ',')) {
-            $clean = $p.Trim().TrimStart(':')
+            $clean = ($p.Trim() -replace '[/\\]+', ':').Trim(':')
             if ([string]::IsNullOrWhiteSpace($clean)) { continue }
             $relPath = $clean -replace ':', [System.IO.Path]::DirectorySeparatorChar
             $subDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
