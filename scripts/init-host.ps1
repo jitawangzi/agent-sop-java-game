@@ -296,7 +296,10 @@ if (-not $Force -and (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
             [Console]::Error.WriteLine("COLLABORATION_MODE_MISMATCH: existing .ai-workspace/context/project-policy.json uses '$existingMode', which conflicts with requested -CollaborationMode '$CollaborationMode'. Pass -Force to switch collaboration mode.")
             exit 1
         }
-    } catch {}
+    } catch {
+        [Console]::Error.WriteLine("PROJECT_POLICY_INVALID: failed to parse existing .ai-workspace/context/project-policy.json: $($_.Exception.Message). Fix the JSON or pass -Force to overwrite.")
+        exit 1
+    }
 }
 
 # 1. 创建目标目录

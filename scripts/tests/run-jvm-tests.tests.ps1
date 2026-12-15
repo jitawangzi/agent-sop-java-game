@@ -996,6 +996,16 @@ include(
     $anchoredGiText = [System.IO.File]::ReadAllText((Join-Path $hostAnchoredGi '.gitignore'))
     Assert-True (($anchoredGiText -notmatch '(?m)^\.ai-workspace/$') -and ($anchoredGiText -notmatch '(?m)^\.ai-stack/$')) 'init-host deduplicates root-anchored /.ai-workspace/ and /.ai-stack/ without re-appending' $anchoredGiText
 
+    # Corrupted project-policy.json must fail-closed PROJECT_POLICY_INVALID without -Force, and allow recovery with -Force
+    $hostCorruptPol = Join-Path $tempRoot 'init-corrupt-policy'
+    [System.IO.Directory]::CreateDirectory((Join-Path $hostCorruptPol '.ai-workspace/context')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostCorruptPol '.ai-workspace/context/project-policy.json'), $utf8NoBom.GetBytes('{ "schemaVersion": "1.0", broken'))
+    $rCorruptFail = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostCorruptPol, '-CollaborationMode', 'Solo')
+    Assert-True ($rCorruptFail.ExitCode -ne 0 -and $rCorruptFail.Output -match 'PROJECT_POLICY_INVALID') 'init-host fails closed PROJECT_POLICY_INVALID on corrupted project-policy.json without -Force' $rCorruptFail.Output
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $hostCorruptPol '.ai-specs'))) 'PROJECT_POLICY_INVALID must not create .ai-specs directory'
+    $rCorruptForce = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostCorruptPol, '-CollaborationMode', 'Solo', '-Force')
+    Assert-True ($rCorruptForce.ExitCode -eq 0) 'init-host -Force recovers corrupted project-policy.json' $rCorruptForce.Output
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
