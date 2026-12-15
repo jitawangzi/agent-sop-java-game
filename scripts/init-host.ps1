@@ -349,6 +349,21 @@ foreach ($mf in $markdownFiles) {
 }
 
 # 4. 幂等生成 project-policy.json（基于 templates/ai-workspace/context/project-policy.json 单一真源，严格满足 project-policy.schema.json）
+$policyPath = Join-Path $contextDir 'project-policy.json'
+if (-not $Force -and (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
+    try {
+        $existingPolicyObj = [System.IO.File]::ReadAllText($policyPath) | ConvertFrom-Json
+        $existingMode = if ($existingPolicyObj.PSObject.Properties['vcsDeliveryPolicy'] -and $null -ne $existingPolicyObj.vcsDeliveryPolicy -and $existingPolicyObj.vcsDeliveryPolicy.PSObject.Properties['collaborationMode']) {
+            [string]$existingPolicyObj.vcsDeliveryPolicy.collaborationMode
+        } else { '' }
+        $existingIsSolo = $existingMode -in @('solo-unreviewed', 'Solo')
+        $existingIsTeam = $existingMode -in @('team-reviewed', 'Team')
+        if (($CollaborationMode -eq 'Solo' -and $existingIsTeam) -or ($CollaborationMode -eq 'Team' -and $existingIsSolo)) {
+            [Console]::Error.WriteLine("COLLABORATION_MODE_MISMATCH: existing .ai-workspace/context/project-policy.json uses '$existingMode', which conflicts with requested -CollaborationMode '$CollaborationMode'. Pass -Force to switch collaboration mode.")
+            exit 1
+        }
+    } catch {}
+}
 $policyTemplateRaw = Render-TemplateContent -TemplateFileName 'project-policy.json' -Tokens $tokens
 $policyDoc = $policyTemplateRaw | ConvertFrom-Json
 if ($CollaborationMode -eq 'Solo') {
@@ -359,7 +374,6 @@ if ($CollaborationMode -eq 'Solo') {
         aiSpecs           = 'shared-repo'
     }
 }
-$policyPath = Join-Path $contextDir 'project-policy.json'
 if (Write-Utf8LfFile -Path $policyPath -Content ($policyDoc | ConvertTo-Json -Depth 10) -Overwrite:$Force) {
     $createdFiles.Add('.ai-workspace/context/project-policy.json')
 }
@@ -547,6 +561,14 @@ if ($missingEntries.Count -gt 0) {
 
 $nextSteps = @()
 if ($CollaborationMode -eq 'Team') {
+    if (Test-Path -LiteralPath (Join-Path $ws '.git')) {
+        $trackedLayered = @(& git -C $ws ls-files -- .ai-workspace .ai-specs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($LASTEXITCODE -eq 0 -and $trackedLayered.Count -gt 0) {
+            $warnMsg = "SOLO_TO_TEAM_TRACKED_FILES: Host Git still tracks $($trackedLayered.Count) file(s) under .ai-workspace/ or .ai-specs/; run 'git rm -r --cached .ai-workspace .ai-specs' so .gitignore takes effect."
+            $nextSteps += $warnMsg
+            [Console]::Error.WriteLine("[WARN] $warnMsg")
+        }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $ws '.ai-workspace/.git'))) {
         $nextSteps += 'Initialize or clone the team L3 workspace repository into .ai-workspace/'
     }

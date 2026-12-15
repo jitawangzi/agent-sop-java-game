@@ -962,6 +962,10 @@ include(
     $teamSummaryCheck = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/project-summary.md'))
     Assert-True ($teamSummaryCheck -match 'owner:team') 'Team mode init-host writes owner:team in context-meta header' $teamSummaryCheck
 
+    # Mode switch mismatch without -Force fails COLLABORATION_MODE_MISMATCH
+    $rModeSwitchFail = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Solo')
+    Assert-True ($rModeSwitchFail.ExitCode -ne 0 -and $rModeSwitchFail.Output -match 'COLLABORATION_MODE_MISMATCH') 'init-host rejects Team->Solo switch without -Force' $rModeSwitchFail.Output
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
