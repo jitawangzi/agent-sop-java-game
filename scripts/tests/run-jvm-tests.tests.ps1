@@ -540,6 +540,9 @@ exit 0
     $gradleArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradleDir 'gradle-args.log'))
     Assert-True ($rGradle.ExitCode -eq 0 -and $rGradle.Output -match 'JVM_TESTS_PASS: tool=gradle executed=2') 'run-jvm-tests passes on Gradle wrapper with subproject' $rGradle.Output
     Assert-True ($gradleArgsLog -match ':game:test' -and $gradleArgsLog -match '--rerun-tasks' -and $gradleArgsLog -match '--tests' -and $gradleArgsLog -match 'org\.example\.GameGradleTest\.verifyFlow') 'run-jvm-tests passes --rerun-tasks and normalized --tests to Gradle' $gradleArgsLog
+    Assert-True ($gradleArgsLog -match '(?m)^--init-script$' -and $gradleArgsLog -match 'ai-sop-gradle-filter-[0-9a-f]+\.gradle') 'run-jvm-tests passes temp --init-script for multi-module Gradle targeted --tests' $gradleArgsLog
+    $initScriptPathMatch = [regex]::Match($gradleArgsLog, '(?m)^(.*ai-sop-gradle-filter-[0-9a-f]+\.gradle)$')
+    Assert-True ($initScriptPathMatch.Success -and -not (Test-Path -LiteralPath $initScriptPathMatch.Groups[1].Value.Trim())) 'run-jvm-tests cleans up temp Gradle --init-script after run' $gradleArgsLog
 
     $rGradleMultiMethod = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradleDir, '-Project', 'game', '-Test', 'org.example.GameGradleTest#verifyFlow+verifyEdge')
     $gradleMultiArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradleDir 'gradle-args.log'))

@@ -602,6 +602,16 @@ if ($tool -eq 'Maven') {
     }
 
     $gradleArgs = [System.Collections.Generic.List[string]]::new()
+    $tempGradleInitScript = $null
+    if ($gradleTestFilters.Count -gt 0) {
+        # Allow multi-module Gradle builds to run targeted --tests selectors without failing subprojects that do not contain the class;
+        # Assert-JvmTestEvidence still enforces non-zero executed tests and exact selector matching (zero false-green risk).
+        $tempGradleInitScript = Join-Path ([System.IO.Path]::GetTempPath()) ("ai-sop-gradle-filter-" + [guid]::NewGuid().ToString('N') + ".gradle")
+        $initScriptBody = "allprojects { tasks.withType(Test).configureEach { filter { isFailOnNoMatchingTests = false } } }`n"
+        [System.IO.File]::WriteAllText($tempGradleInitScript, $initScriptBody, [System.Text.UTF8Encoding]::new($false))
+        $gradleArgs.Add('--init-script')
+        $gradleArgs.Add($tempGradleInitScript)
+    }
     # Gradle binds --tests only to the immediately preceding Test task; attach filters after each task.
     foreach ($taskName in $gradleTasks) {
         $gradleArgs.Add($taskName)
@@ -635,5 +645,8 @@ if ($tool -eq 'Maven') {
             $evidence.Executed, $evidence.Reports, $evidence.Expected, $Test, $Project)
     } finally {
         Pop-Location
+        if (-not [string]::IsNullOrWhiteSpace($tempGradleInitScript) -and (Test-Path -LiteralPath $tempGradleInitScript -PathType Leaf)) {
+            Remove-Item -LiteralPath $tempGradleInitScript -Force -ErrorAction SilentlyContinue
+        }
     }
 }
