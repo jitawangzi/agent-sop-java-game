@@ -959,12 +959,33 @@ include(
     $initDualGradleSummary = [System.IO.File]::ReadAllText((Join-Path $initDualGradleDir '.ai-workspace/context/project-summary.md'))
     Assert-True ($initDualGradleSummary -match 'JDK 21') 'init-host breaks outer Gradle loop after first resolved TargetJdk' $initDualGradleSummary
     Assert-True ($initDualGradleSummary -match 'owner:solo') 'Solo mode init-host writes owner:solo in context-meta header' $initDualGradleSummary
+    Assert-True ($initDualGradleSummary -match 'reviewedAt:\d{4}-\d{2}-\d{2}') 'Solo mode init-host writes reviewedAt in context-meta header' $initDualGradleSummary
     $teamSummaryCheck = [System.IO.File]::ReadAllText((Join-Path $hostTeam '.ai-workspace/context/project-summary.md'))
     Assert-True ($teamSummaryCheck -match 'owner:team') 'Team mode init-host writes owner:team in context-meta header' $teamSummaryCheck
+    Assert-True ($teamSummaryCheck -match 'reviewedAt:\d{4}-\d{2}-\d{2}') 'Team mode init-host writes reviewedAt in context-meta header' $teamSummaryCheck
 
-    # Mode switch mismatch without -Force fails COLLABORATION_MODE_MISMATCH
+    # Mode switch mismatch without -Force fails COLLABORATION_MODE_MISMATCH with zero filesystem side effects
     $rModeSwitchFail = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostTeam, '-CollaborationMode', 'Solo')
     Assert-True ($rModeSwitchFail.ExitCode -ne 0 -and $rModeSwitchFail.Output -match 'COLLABORATION_MODE_MISMATCH') 'init-host rejects Team->Solo switch without -Force' $rModeSwitchFail.Output
+
+    $hostMismatchZeroSideEffect = Join-Path $tempRoot 'init-mismatch-clean'
+    [System.IO.Directory]::CreateDirectory((Join-Path $hostMismatchZeroSideEffect '.ai-workspace/context')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostMismatchZeroSideEffect '.ai-workspace/context/project-policy.json'), $utf8NoBom.GetBytes('{"schemaVersion":"1.0","vcsDeliveryPolicy":{"collaborationMode":"team-reviewed"}}'))
+    $rZeroSide = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostMismatchZeroSideEffect, '-CollaborationMode', 'Solo')
+    Assert-True ($rZeroSide.ExitCode -ne 0 -and $rZeroSide.Output -match 'COLLABORATION_MODE_MISMATCH') 'init-host fails COLLABORATION_MODE_MISMATCH on minimal policy-only workspace' $rZeroSide.Output
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $hostMismatchZeroSideEffect '.ai-specs'))) 'COLLABORATION_MODE_MISMATCH must not create .ai-specs directory'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $hostMismatchZeroSideEffect '.ai-workspace/context/project-summary.md'))) 'COLLABORATION_MODE_MISMATCH must not write markdown context files'
+
+    # Solo -> Team -Force cleans Solo-only fine-grained .gitignore entries
+    $hostSoloToTeam = Join-Path $tempRoot 'init-solo-to-team'
+    [System.IO.Directory]::CreateDirectory($hostSoloToTeam) | Out-Null
+    $rInitSoloFirst = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostSoloToTeam, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitSoloFirst.ExitCode -eq 0) 'Solo init-host succeeds before Solo->Team switch test' $rInitSoloFirst.Output
+    $rSoloToTeam = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostSoloToTeam, '-CollaborationMode', 'Team', '-Force')
+    Assert-True ($rSoloToTeam.ExitCode -eq 0) 'Solo->Team -Force switch succeeds' $rSoloToTeam.Output
+    $switchedGi = [System.IO.File]::ReadAllText((Join-Path $hostSoloToTeam '.gitignore'))
+    Assert-True ($switchedGi -match '(?m)^\.ai-workspace/$' -and $switchedGi -match '(?m)^\.ai-specs/$') 'Solo->Team -Force adds top-level .ai-workspace/ and .ai-specs/' $switchedGi
+    Assert-True (($switchedGi -notmatch '(?m)^\.ai-workspace/\.artifacts/?$') -and ($switchedGi -notmatch '(?m)^\.ai-workspace/studio-whole-review/?$')) 'Solo->Team -Force removes redundant Solo-only .gitignore entries' $switchedGi
 
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {

@@ -1,0 +1,13 @@
+# Canonical line endings for the L2 Java game server stack repository.
+# Forcing LF keeps stack scripts and tests deterministic across Windows/Linux/macOS
+# regardless of local core.autocrlf settings.
+* text=auto eol=lf
+
+*.ps1   text eol=lf
+*.psm1  text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

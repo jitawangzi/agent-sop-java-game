@@ -64,8 +64,8 @@ pwsh -NoProfile -File ./ai-sop.ps1 Doctor
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project game -Test SampleServiceTest
 
-# 显式指定 Surefire 版本并校验预期测试清单
-pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project core -SurefireVersion 3.5.3 -ExpectedTestsFile ./.ai-workspace/context/expected-tests.json
+# 显式指定 Surefire 版本并校验预期测试清单（清单文件需按宿主项目测试集合自行维护）
+pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project core -SurefireVersion 3.5.3 -ExpectedTestsFile <path-to-expected-tests.json>
 
 # Gradle 项目（自动优先使用 gradlew/gradlew.bat 并强制 --rerun-tasks；支持 Class#m1+m2 多方法选择器）
 pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project app -Test com.example.AppTest#testA+testB

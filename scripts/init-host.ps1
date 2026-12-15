@@ -280,20 +280,38 @@ function Render-TemplateContent {
     return $text
 }
 
-# 1. 创建目标目录
+# 0. 前置只读预检：避免模式冲突拦截前创建目录或写入任何文件
 $specsFeaturesDir = Join-Path $ws '.ai-specs/features'
 $contextDir = Join-Path $ws '.ai-workspace/context'
+$policyPath = Join-Path $contextDir 'project-policy.json'
+if (-not $Force -and (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
+    try {
+        $existingPolicyObj = [System.IO.File]::ReadAllText($policyPath) | ConvertFrom-Json
+        $existingMode = if ($existingPolicyObj.PSObject.Properties['vcsDeliveryPolicy'] -and $null -ne $existingPolicyObj.vcsDeliveryPolicy -and $existingPolicyObj.vcsDeliveryPolicy.PSObject.Properties['collaborationMode']) {
+            [string]$existingPolicyObj.vcsDeliveryPolicy.collaborationMode
+        } else { '' }
+        $existingIsSolo = $existingMode -in @('solo-unreviewed', 'Solo')
+        $existingIsTeam = $existingMode -in @('team-reviewed', 'Team')
+        if (($CollaborationMode -eq 'Solo' -and $existingIsTeam) -or ($CollaborationMode -eq 'Team' -and $existingIsSolo)) {
+            [Console]::Error.WriteLine("COLLABORATION_MODE_MISMATCH: existing .ai-workspace/context/project-policy.json uses '$existingMode', which conflicts with requested -CollaborationMode '$CollaborationMode'. Pass -Force to switch collaboration mode.")
+            exit 1
+        }
+    } catch {}
+}
+
+# 1. 创建目标目录
 [System.IO.Directory]::CreateDirectory($specsFeaturesDir) | Out-Null
 [System.IO.Directory]::CreateDirectory($contextDir) | Out-Null
 
 # 2. 探测宿主项目元数据
 $meta = Get-HostProjectMetadata -RootDir $ws
+$reviewedAt = ([DateTimeOffset]::UtcNow).ToString('yyyy-MM-dd')
 $expiresAt = ([DateTimeOffset]::UtcNow.AddMonths(6)).ToString('yyyy-MM')
 $metaOwner = if ($CollaborationMode -eq 'Solo') { 'solo' } else { 'team' }
 $contextMetaHeader = if ($meta.Anchors.Count -gt 0) {
-    "<!-- context-meta owner:$metaOwner expiresAt:$expiresAt anchors:$($meta.Anchors -join ',') -->"
+    "<!-- context-meta owner:$metaOwner reviewedAt:$reviewedAt expiresAt:$expiresAt anchors:$($meta.Anchors -join ',') -->"
 } else {
-    "<!-- context-meta owner:$metaOwner expiresAt:$expiresAt -->"
+    "<!-- context-meta owner:$metaOwner reviewedAt:$reviewedAt expiresAt:$expiresAt -->"
 }
 
 $modulesMarkdown = if ($meta.Modules.Count -gt 0) {
@@ -349,21 +367,6 @@ foreach ($mf in $markdownFiles) {
 }
 
 # 4. 幂等生成 project-policy.json（基于 templates/ai-workspace/context/project-policy.json 单一真源，严格满足 project-policy.schema.json）
-$policyPath = Join-Path $contextDir 'project-policy.json'
-if (-not $Force -and (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
-    try {
-        $existingPolicyObj = [System.IO.File]::ReadAllText($policyPath) | ConvertFrom-Json
-        $existingMode = if ($existingPolicyObj.PSObject.Properties['vcsDeliveryPolicy'] -and $null -ne $existingPolicyObj.vcsDeliveryPolicy -and $existingPolicyObj.vcsDeliveryPolicy.PSObject.Properties['collaborationMode']) {
-            [string]$existingPolicyObj.vcsDeliveryPolicy.collaborationMode
-        } else { '' }
-        $existingIsSolo = $existingMode -in @('solo-unreviewed', 'Solo')
-        $existingIsTeam = $existingMode -in @('team-reviewed', 'Team')
-        if (($CollaborationMode -eq 'Solo' -and $existingIsTeam) -or ($CollaborationMode -eq 'Team' -and $existingIsSolo)) {
-            [Console]::Error.WriteLine("COLLABORATION_MODE_MISMATCH: existing .ai-workspace/context/project-policy.json uses '$existingMode', which conflicts with requested -CollaborationMode '$CollaborationMode'. Pass -Force to switch collaboration mode.")
-            exit 1
-        }
-    } catch {}
-}
 $policyTemplateRaw = Render-TemplateContent -TemplateFileName 'project-policy.json' -Tokens $tokens
 $policyDoc = $policyTemplateRaw | ConvertFrom-Json
 if ($CollaborationMode -eq 'Solo') {
@@ -518,6 +521,30 @@ if ($Force -and $CollaborationMode -eq 'Solo' -and $existingLines.Count -gt 0) {
     foreach ($line in $existingLines) {
         $normLine = $line.Trim().Trim('/')
         if ($normLine -in @('.ai-workspace', '.ai-specs')) {
+            $removedAny = $true
+            continue
+        }
+        $filtered.Add($line)
+    }
+    if ($removedAny) {
+        $existingLines = $filtered.ToArray()
+        [System.IO.File]::WriteAllBytes($gitignorePath, $utf8NoBom.GetBytes((($existingLines -join "`n").TrimEnd("`n") + "`n")))
+        $gitignoreUpdated = $true
+    }
+} elseif ($Force -and $CollaborationMode -eq 'Team' -and $existingLines.Count -gt 0) {
+    # Solo -> Team -Force: remove redundant Solo-only fine-grained .ai-workspace entries.
+    $soloOnlyEntries = @(
+        '.ai-workspace/.artifacts',
+        '.ai-workspace/.external',
+        '.ai-workspace/trusted-siblings.json',
+        '.ai-workspace/trusted-siblings.local.json',
+        '.ai-workspace/studio-whole-review'
+    )
+    $filtered = [System.Collections.Generic.List[string]]::new()
+    $removedAny = $false
+    foreach ($line in $existingLines) {
+        $normLine = $line.Trim().Trim('/')
+        if ($normLine -in $soloOnlyEntries) {
             $removedAny = $true
             continue
         }
