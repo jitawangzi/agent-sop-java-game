@@ -1089,6 +1089,46 @@ include(
     Assert-True (($teamGitignore -notmatch '(?m)^\.ai-workspace/\.runtime/?$') -and ($teamGitignore -notmatch '(?m)^\.ai-specs/\.runtime/?$')) 'Team .gitignore omits redundant .runtime sub-entries when whole dirs are ignored' $teamGitignore
     Assert-True (($switchedGi -notmatch '(?m)^\.ai-workspace/\.runtime/?$') -and ($switchedGi -notmatch '(?m)^\.ai-specs/\.runtime/?$')) 'Solo->Team -Force removes redundant .runtime sub-entries' $switchedGi
 
+    # 6c8. Round-16 regressions: Gradle slash-path -Project normalization, Windows wrapper commands in project-tooling.md, Groovy multiline include in doctor-stack.ps1
+    $gradNestedDir = Join-Path $tempRoot 'gradle-nested-slash'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradNestedDir 'services/game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradNestedDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'nested-gradle'`ninclude ':services:core',`n  ':services:game'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradNestedDir 'services/game/build.gradle'), $utf8NoBom.GetBytes("java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }`n"))
+    $mockNestedGradlePs = Join-Path $gradNestedDir 'mock-nested-gradle.ps1'
+    $mockNestedGradleBody = @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
+$joined = $Rest -join ' '
+if ($joined -match '--version') { Write-Output 'Gradle 8.10.2'; exit 0 }
+[System.IO.File]::WriteAllText((Join-Path (Get-Location).Path 'nested-gradle-args.log'), ($Rest -join "`n"))
+$resDir = Join-Path (Get-Location).Path 'services/game/build/test-results/test'
+[System.IO.Directory]::CreateDirectory($resDir) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $resDir 'TEST-org.example.NestedTest.xml'), '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="org.example.NestedTest" name="works()"/></testsuite>')
+exit 0
+'@
+    [System.IO.File]::WriteAllBytes($mockNestedGradlePs, $utf8NoBom.GetBytes($mockNestedGradleBody))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradNestedDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockNestedGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradNestedDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockNestedGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rGradSlash = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradNestedDir, '-Project', 'services/game')
+    $nestedArgsLog = [System.IO.File]::ReadAllText((Join-Path $gradNestedDir 'nested-gradle-args.log'))
+    Assert-True ($rGradSlash.ExitCode -eq 0 -and $nestedArgsLog -match '(?m)^:services:game:test$') 'run-jvm-tests normalizes slash -Project services/game to :services:game:test for Gradle' $nestedArgsLog
+    $rDocGroovyMulti = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $gradNestedDir) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocGroovyMulti.ExitCode -eq 0 -and $rDocGroovyMulti.Output -match '\[PASS\] JDK Version Match' -and $rDocGroovyMulti.Output -match 'services/game/build\.gradle') 'doctor-stack parses Groovy multiline unparenthesized include for subproject JDK fallback' $rDocGroovyMulti.Output
+    $mvnwToolingText = [System.IO.File]::ReadAllText((Join-Path $hostMvnw '.ai-workspace/context/project-tooling.md'))
+    Assert-True ($mvnwToolingText -match '\./mvnw\.cmd') 'init-host uses detected ./mvnw.cmd in project-tooling.md when mvnw.cmd is present' $mvnwToolingText
+    $rInitGradBat = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $gradNestedDir, '-CollaborationMode', 'Solo')
+    $gradToolingText = [System.IO.File]::ReadAllText((Join-Path $gradNestedDir '.ai-workspace/context/project-tooling.md'))
+    if ([System.OperatingSystem]::IsWindows()) {
+        Assert-True ($rInitGradBat.ExitCode -eq 0 -and $gradToolingText -match '\./gradlew\.bat') 'init-host uses ./gradlew.bat in project-tooling.md on Windows when gradlew.bat is present' $gradToolingText
+    } else {
+        Assert-True ($rInitGradBat.ExitCode -eq 0 -and $gradToolingText -match '\./gradlew') 'init-host uses ./gradlew in project-tooling.md on POSIX' $gradToolingText
+    }
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'

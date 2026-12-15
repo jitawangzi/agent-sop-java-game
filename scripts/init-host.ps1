@@ -111,6 +111,7 @@ function Get-HostProjectMetadata {
     $modules = [System.Collections.Generic.List[string]]::new()
     $anchors = [System.Collections.Generic.List[string]]::new()
     $usesGradleWrapper = $false
+    $gradleWindowsWrapper = ''
     $usesMavenWrapper = $false
     $mavenWindowsWrapper = ''
 
@@ -214,7 +215,12 @@ function Get-HostProjectMetadata {
         }
         if ($hasGradle -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf)) {
             $buildTool = 'Gradle'
-            $usesGradleWrapper = (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf)
+            if (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) {
+                $usesGradleWrapper = $true
+                $gradleWindowsWrapper = './gradlew.bat'
+            } elseif (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf) {
+                $usesGradleWrapper = $true
+            }
             foreach ($sf in @('settings.gradle', 'settings.gradle.kts')) {
                 $sp = Join-Path $RootDir $sf
                 if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) { continue }
@@ -315,9 +321,10 @@ function Get-HostProjectMetadata {
         TargetJdk           = $targetJdk
         Modules             = $modules.ToArray()
         Anchors             = $anchors.ToArray()
-        UsesGradleWrapper   = $usesGradleWrapper
-        UsesMavenWrapper    = $usesMavenWrapper
-        MavenWindowsWrapper = $mavenWindowsWrapper
+        UsesGradleWrapper    = $usesGradleWrapper
+        GradleWindowsWrapper = $gradleWindowsWrapper
+        UsesMavenWrapper     = $usesMavenWrapper
+        MavenWindowsWrapper  = $mavenWindowsWrapper
     }
 }
 
@@ -380,18 +387,33 @@ $modulesMarkdown = if ($meta.Modules.Count -gt 0) {
     "- 单模块结构（根目录）：待补充核心包路径与启动入口"
 }
 
+$gradleWrapperBin = if ($meta.UsesGradleWrapper) {
+    if (([System.OperatingSystem]::IsWindows() -or -not (Test-Path -LiteralPath (Join-Path $ws 'gradlew') -PathType Leaf)) -and -not [string]::IsNullOrWhiteSpace($meta.GradleWindowsWrapper)) {
+        $meta.GradleWindowsWrapper
+    } else {
+        './gradlew'
+    }
+} else { '' }
+$mavenWrapperBin = if ($meta.UsesMavenWrapper) {
+    if (([System.OperatingSystem]::IsWindows() -or -not (Test-Path -LiteralPath (Join-Path $ws 'mvnw') -PathType Leaf)) -and -not [string]::IsNullOrWhiteSpace($meta.MavenWindowsWrapper)) {
+        $meta.MavenWindowsWrapper
+    } else {
+        './mvnw'
+    }
+} else { '' }
+
 $compileCmdText = if ($meta.BuildTool -eq 'Gradle') {
-    if ($meta.UsesGradleWrapper) { './gradlew compileJava' } else { 'gradle compileJava' }
+    if ($meta.UsesGradleWrapper) { "$gradleWrapperBin compileJava" } else { 'gradle compileJava' }
 } elseif ($meta.UsesMavenWrapper) {
-    './mvnw -B -DskipTests compile'
+    "$mavenWrapperBin -B -DskipTests compile"
 } else {
     'mvn -B -DskipTests compile'
 }
 
 $compileTestsCmdText = if ($meta.BuildTool -eq 'Gradle') {
-    if ($meta.UsesGradleWrapper) { './gradlew testClasses' } else { 'gradle testClasses' }
+    if ($meta.UsesGradleWrapper) { "$gradleWrapperBin testClasses" } else { 'gradle testClasses' }
 } elseif ($meta.UsesMavenWrapper) {
-    './mvnw -B -DskipTests test-compile'
+    "$mavenWrapperBin -B -DskipTests test-compile"
 } else {
     'mvn -B -DskipTests test-compile'
 }

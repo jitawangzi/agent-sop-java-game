@@ -632,7 +632,7 @@ if ($tool -eq 'Maven') {
     $gradleTasks = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($Project)) {
         foreach ($p in ($Project -split ',')) {
-            $clean = $p.Trim().TrimStart(':')
+            $clean = ($p.Trim() -replace '[/\\]+', ':').Trim(':')
             if ([string]::IsNullOrWhiteSpace($clean)) { continue }
             $gradleTasks.Add(":${clean}:test")
         }

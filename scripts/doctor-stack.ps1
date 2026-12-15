@@ -256,8 +256,14 @@ function Get-HostTargetJdkInfo {
             $sp = Join-Path $RootDir $sf
             if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) { continue }
             $cleanSettings = [regex]::Replace([System.IO.File]::ReadAllText($sp), '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
-            foreach ($im in [regex]::Matches($cleanSettings, '(?s)\binclude\s*(?:\(([^)]*)\)|([^\r\n;]+))')) {
-                $argBlock = if ($im.Groups[1].Success) { $im.Groups[1].Value } else { $im.Groups[2].Value }
+            $argLists = [System.Collections.Generic.List[string]]::new()
+            foreach ($im in [regex]::Matches($cleanSettings, '(?s)\binclude\s*\(([^)]+)\)')) {
+                $argLists.Add($im.Groups[1].Value)
+            }
+            foreach ($im in [regex]::Matches($cleanSettings, '(?m)\binclude(?!\s*\()\s+((?:[^\r\n]*,\s*\r?\n\s*)*[^\r\n]+)')) {
+                $argLists.Add($im.Groups[1].Value)
+            }
+            foreach ($argBlock in $argLists) {
                 foreach ($sm in [regex]::Matches($argBlock, '[''"]([^''"]+)[''"]')) {
                     $modRel = $sm.Groups[1].Value.Trim().TrimStart(':').Replace(':', '/')
                     if (-not [string]::IsNullOrWhiteSpace($modRel) -and -not $subModules.Contains($modRel)) {

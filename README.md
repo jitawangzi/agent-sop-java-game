@@ -41,16 +41,30 @@ agent-sop-java-game/
 
 ## 快速接入宿主项目
 
-在已接入 L1 `.ai-sop` 的 Java 游戏服务端宿主根目录执行：
+### 0→1 新项目冷启动（3 步）
+
+在全新 Java 游戏服务端宿主根目录依次执行：
 
 ```powershell
+# 1. 引入 L1 通用引擎（Git 推荐 submodule；SVN 或无 submodule 可改用 git clone）
+git submodule add https://github.com/jitawangzi/agent-sop.git .ai-sop
+
+# 2. 首次安装 L1（生成根入口 ai-sop.ps1、tools/ai-sop/ai-sop.lock.json 与多端 IDE 挂载）
+pwsh -NoProfile -File ./.ai-sop/distribution/bootstrap/install-ai-sop.ps1 -Mode Auto -Action Install
+
+# 3. 挂载 L2 技术栈包并初始化 L3 宿主最小骨架（按需选择 Team 或 Solo）
 # Team 模式（.ai-workspace / .ai-specs 独立仓库协作，宿主代码人工合入）
 pwsh -NoProfile -File ./ai-sop.ps1 InitHost -Stack <agent-sop-java-game-repo-url-or-path> -CollaborationMode Team
-
 # Solo 模式（.ai-specs 与 .ai-workspace 随宿主仓库共享管理）
 pwsh -NoProfile -File ./ai-sop.ps1 InitHost -Stack <agent-sop-java-game-repo-url-or-path> -CollaborationMode Solo
+```
 
-# 同步 L2 技术栈版本并刷新三层投影
+> **T4 强门禁说明**：L2 默认生成的 `.ai-workspace/context/verification-commands.json` 为保持领域中立，未预置 `tierGates.T4.requiredBatches`（T1/T2/T3 不受影响；直接以 T4 完结会按 fail-closed 触发 `T4_HOST_GATES_UNCONFIGURED`）。需要启用 T4 业务验收硬门禁时，请在宿主 `.ai-workspace/context/verification-commands.json` 中声明本服 `tierGates.T4.requiredBatches` 及对应验收 Profile。
+
+### 日常同步与诊断
+
+```powershell
+# 同步 L2 技术栈版本、刷新 tools/ai-sop/ai-stack.lock.json 与三层投影
 pwsh -NoProfile -File ./ai-sop.ps1 SyncStack -StackRef <tag-or-branch>
 
 # 环境诊断（L1 doctor.ps1 会自动串联调用 .ai-stack/scripts/doctor-stack.ps1）
