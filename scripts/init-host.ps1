@@ -560,12 +560,12 @@ $existingSet = [System.Collections.Generic.HashSet[string]]::new([System.StringC
 foreach ($line in $existingLines) {
     $trimmed = $line.Trim()
     if (-not [string]::IsNullOrEmpty($trimmed)) {
-        [void]$existingSet.Add($trimmed.TrimEnd('/'))
+        [void]$existingSet.Add($trimmed.Trim('/'))
     }
 }
 $missingEntries = [System.Collections.Generic.List[string]]::new()
 foreach ($entry in $requiredIgnoreEntries) {
-    if (-not $existingSet.Contains($entry.TrimEnd('/'))) {
+    if (-not $existingSet.Contains($entry.Trim('/'))) {
         $missingEntries.Add($entry)
     }
 }

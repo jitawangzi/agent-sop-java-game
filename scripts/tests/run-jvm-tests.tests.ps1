@@ -987,6 +987,15 @@ include(
     Assert-True ($switchedGi -match '(?m)^\.ai-workspace/$' -and $switchedGi -match '(?m)^\.ai-specs/$') 'Solo->Team -Force adds top-level .ai-workspace/ and .ai-specs/' $switchedGi
     Assert-True (($switchedGi -notmatch '(?m)^\.ai-workspace/\.artifacts/?$') -and ($switchedGi -notmatch '(?m)^\.ai-workspace/studio-whole-review/?$')) 'Solo->Team -Force removes redundant Solo-only .gitignore entries' $switchedGi
 
+    # Leading-slash root-anchored .gitignore entries (/.ai-workspace/, /.ai-stack/) must be deduplicated
+    $hostAnchoredGi = Join-Path $tempRoot 'init-anchored-gitignore'
+    [System.IO.Directory]::CreateDirectory($hostAnchoredGi) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $hostAnchoredGi '.gitignore'), $utf8NoBom.GetBytes("/.ai-workspace/`n/.ai-stack/`n"))
+    $rAnchoredGi = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostAnchoredGi, '-CollaborationMode', 'Team')
+    Assert-True ($rAnchoredGi.ExitCode -eq 0) 'init-host succeeds on workspace with leading-slash .gitignore entries' $rAnchoredGi.Output
+    $anchoredGiText = [System.IO.File]::ReadAllText((Join-Path $hostAnchoredGi '.gitignore'))
+    Assert-True (($anchoredGiText -notmatch '(?m)^\.ai-workspace/$') -and ($anchoredGiText -notmatch '(?m)^\.ai-stack/$')) 'init-host deduplicates root-anchored /.ai-workspace/ and /.ai-stack/ without re-appending' $anchoredGiText
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'
