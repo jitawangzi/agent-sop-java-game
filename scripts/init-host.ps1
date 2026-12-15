@@ -228,26 +228,83 @@ function Get-HostProjectMetadata {
                     }
                 }
             }
+            $gradleJdkPatterns = @(
+                'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)',
+                'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)',
+                'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)',
+                'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)',
+                'targetCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)'
+            )
+            $tryGradleJdkInFile = {
+                param([string]$FilePath)
+                if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+                $rawText = Remove-GradleComments -Text ([System.IO.File]::ReadAllText($FilePath))
+                foreach ($pat in $gradleJdkPatterns) {
+                    $jm = [regex]::Match($rawText, $pat)
+                    if ($jm.Success) { return "JDK $($jm.Groups[1].Value)" }
+                }
+                return $null
+            }
             $foundGradleJdk = $false
             foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
-                $bp = Join-Path $RootDir $bf
-                if (-not (Test-Path -LiteralPath $bp -PathType Leaf)) { continue }
-                $raw = Remove-GradleComments -Text ([System.IO.File]::ReadAllText($bp))
-                foreach ($pat in @(
-                    'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)',
-                    'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)',
-                    'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)',
-                    'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)',
-                    'targetCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)'
-                )) {
-                    $jm = [regex]::Match($raw, $pat)
-                    if ($jm.Success) {
-                        $targetJdk = "JDK $($jm.Groups[1].Value)"
-                        $foundGradleJdk = $true
-                        break
+                $hitJdk = & $tryGradleJdkInFile (Join-Path $RootDir $bf)
+                if ($null -ne $hitJdk) {
+                    $targetJdk = $hitJdk
+                    $foundGradleJdk = $true
+                    break
+                }
+            }
+            if (-not $foundGradleJdk) {
+                $buildSrcDir = Join-Path $RootDir 'buildSrc'
+                if (Test-Path -LiteralPath $buildSrcDir -PathType Container) {
+                    foreach ($bsf in @('build.gradle', 'build.gradle.kts')) {
+                        $hitJdk = & $tryGradleJdkInFile (Join-Path $buildSrcDir $bsf)
+                        if ($null -ne $hitJdk) { $targetJdk = $hitJdk; $foundGradleJdk = $true; break }
+                    }
+                    if (-not $foundGradleJdk) {
+                        $buildSrcMain = Join-Path $buildSrcDir 'src/main'
+                        if (Test-Path -LiteralPath $buildSrcMain -PathType Container) {
+                            $convFiles = @(Get-ChildItem -LiteralPath $buildSrcMain -Recurse -File -ErrorAction SilentlyContinue |
+                                Where-Object { $_.Name -like '*.gradle' -or $_.Name -like '*.gradle.kts' } |
+                                Sort-Object FullName)
+                            foreach ($cf in $convFiles) {
+                                $hitJdk = & $tryGradleJdkInFile $cf.FullName
+                                if ($null -ne $hitJdk) { $targetJdk = $hitJdk; $foundGradleJdk = $true; break }
+                            }
+                        }
                     }
                 }
-                if ($foundGradleJdk) { break }
+            }
+            if (-not $foundGradleJdk) {
+                $tomlPath = Join-Path $RootDir 'gradle/libs.versions.toml'
+                if (Test-Path -LiteralPath $tomlPath -PathType Leaf) {
+                    $inVersions = $false
+                    foreach ($line in ([System.IO.File]::ReadAllText($tomlPath) -split "\r?\n")) {
+                        $trimLine = ($line -replace '#.*$', '').Trim()
+                        if ([string]::IsNullOrWhiteSpace($trimLine)) { continue }
+                        if ($trimLine -match '^\[([^\]]+)\]$') {
+                            $inVersions = ($Matches[1].Trim() -eq 'versions')
+                            continue
+                        }
+                        if ($inVersions -and $trimLine -match '^(java|jdk|jvm|java[-_]?version|jdk[-_]?version|jvm[-_]?toolchain)\s*=\s*[''"]?(1[._]\d+|\d+)[''"]?\s*$') {
+                            $targetJdk = "JDK $($Matches[2])"
+                            $foundGradleJdk = $true
+                            break
+                        }
+                    }
+                }
+            }
+            if (-not $foundGradleJdk -and $modules.Count -gt 0) {
+                foreach ($modName in ($modules | Sort-Object)) {
+                    $modRel = $modName.TrimStart(':').Replace(':', '/')
+                    $modDir = Join-Path $RootDir $modRel
+                    if (-not (Test-Path -LiteralPath $modDir -PathType Container)) { continue }
+                    foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
+                        $hitJdk = & $tryGradleJdkInFile (Join-Path $modDir $bf)
+                        if ($null -ne $hitJdk) { $targetJdk = $hitJdk; $foundGradleJdk = $true; break }
+                    }
+                    if ($foundGradleJdk) { break }
+                }
             }
         }
     }
@@ -494,9 +551,7 @@ $requiredIgnoreEntries = if ($CollaborationMode -eq 'Solo') {
     }
     foreach ($entry in @(
         '.ai-workspace/',
-        '.ai-workspace/.runtime/',
         '.ai-specs/',
-        '.ai-specs/.runtime/',
         '.ai-sop-staging/',
         '.agents/',
         '.claude/',
@@ -537,11 +592,13 @@ if ($Force -and $CollaborationMode -eq 'Solo' -and $existingLines.Count -gt 0) {
 } elseif ($Force -and $CollaborationMode -eq 'Team' -and $existingLines.Count -gt 0) {
     # Solo -> Team -Force: remove redundant Solo-only fine-grained .ai-workspace entries.
     $soloOnlyEntries = @(
+        '.ai-workspace/.runtime',
         '.ai-workspace/.artifacts',
         '.ai-workspace/.external',
         '.ai-workspace/trusted-siblings.json',
         '.ai-workspace/trusted-siblings.local.json',
-        '.ai-workspace/studio-whole-review'
+        '.ai-workspace/studio-whole-review',
+        '.ai-specs/.runtime'
     )
     $filtered = [System.Collections.Generic.List[string]]::new()
     $removedAny = $false

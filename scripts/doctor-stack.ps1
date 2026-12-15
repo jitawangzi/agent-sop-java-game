@@ -159,18 +159,20 @@ function Get-HostTargetJdkInfo {
         }
     }
 
-    foreach ($gradleFile in @('build.gradle', 'build.gradle.kts')) {
-        $gradlePath = Join-Path $RootDir $gradleFile
-        if (-not (Test-Path -LiteralPath $gradlePath -PathType Leaf)) { continue }
-        $raw = [regex]::Replace([System.IO.File]::ReadAllText($gradlePath), '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
-        $patterns = @(
-            @{ Source = "${gradleFile}:JavaLanguageVersion.of"; Regex = 'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)' },
-            @{ Source = "${gradleFile}:jvmToolchain";           Regex = 'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)' },
-            @{ Source = "${gradleFile}:options.release";        Regex = 'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)' },
-            @{ Source = "${gradleFile}:sourceCompatibility";    Regex = 'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)' },
-            @{ Source = "${gradleFile}:targetCompatibility";    Regex = 'targetCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)' }
-        )
-        foreach ($pat in $patterns) {
+    $hasRootGradle = $false
+    $firstGradleSource = ''
+    $gradlePatterns = @(
+        @{ Label = 'JavaLanguageVersion.of'; Regex = 'JavaLanguageVersion\.of\(\s*[''"]?(\d+)[''"]?\s*\)' },
+        @{ Label = 'jvmToolchain';           Regex = 'jvmToolchain\(\s*[''"]?(\d+)[''"]?\s*\)' },
+        @{ Label = 'options.release';        Regex = 'options\.release(?:\s*=\s*|\.set\(\s*)(\d+)' },
+        @{ Label = 'sourceCompatibility';    Regex = 'sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)' },
+        @{ Label = 'targetCompatibility';    Regex = 'targetCompatibility\s*=\s*(?:JavaVersion\.VERSION_|[''"])?(1[._]\d+|\d+)' }
+    )
+    $scanGradleBuildFile = {
+        param([string]$FilePath, [string]$DisplayRel)
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+        $raw = [regex]::Replace([System.IO.File]::ReadAllText($FilePath), '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
+        foreach ($pat in $gradlePatterns) {
             $m = [regex]::Match($raw, $pat.Regex)
             if ($m.Success) {
                 $major = ConvertTo-JdkMajorVersion -RawVersion $m.Groups[1].Value
@@ -179,21 +181,101 @@ function Get-HostTargetJdkInfo {
                         BuildTool = 'Gradle'
                         Major     = $major
                         Raw       = $m.Groups[1].Value
-                        Source    = $pat.Source
+                        Source    = "${DisplayRel}:$($pat.Label)"
                     }
                 }
             }
         }
-        return [pscustomobject]@{ BuildTool = 'Gradle'; Major = $null; Raw = ''; Source = $gradleFile }
+        return $null
     }
 
-    if (
+    foreach ($gradleFile in @('build.gradle', 'build.gradle.kts')) {
+        $gradlePath = Join-Path $RootDir $gradleFile
+        if (-not (Test-Path -LiteralPath $gradlePath -PathType Leaf)) { continue }
+        $hasRootGradle = $true
+        if ([string]::IsNullOrWhiteSpace($firstGradleSource)) { $firstGradleSource = $gradleFile }
+        $hit = & $scanGradleBuildFile $gradlePath $gradleFile
+        if ($null -ne $hit) { return $hit }
+    }
+
+    $hasGradleProject = $hasRootGradle -or
         (Test-Path -LiteralPath (Join-Path $RootDir 'settings.gradle') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $RootDir 'settings.gradle.kts') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew.bat') -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $RootDir 'gradlew') -PathType Leaf)
-    ) {
-        return [pscustomobject]@{ BuildTool = 'Gradle'; Major = $null; Raw = ''; Source = 'settings.gradle' }
+
+    if ($hasGradleProject) {
+        # Fallback 1: buildSrc build scripts and convention plugins
+        $buildSrcDir = Join-Path $RootDir 'buildSrc'
+        if (Test-Path -LiteralPath $buildSrcDir -PathType Container) {
+            foreach ($bsf in @('build.gradle', 'build.gradle.kts')) {
+                $hit = & $scanGradleBuildFile (Join-Path $buildSrcDir $bsf) "buildSrc/$bsf"
+                if ($null -ne $hit) { return $hit }
+            }
+            $buildSrcMain = Join-Path $buildSrcDir 'src/main'
+            if (Test-Path -LiteralPath $buildSrcMain -PathType Container) {
+                $convFiles = @(Get-ChildItem -LiteralPath $buildSrcMain -Recurse -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like '*.gradle' -or $_.Name -like '*.gradle.kts' } |
+                    Sort-Object FullName)
+                foreach ($cf in $convFiles) {
+                    $relCf = [System.IO.Path]::GetRelativePath($RootDir, $cf.FullName).Replace('\', '/')
+                    $hit = & $scanGradleBuildFile $cf.FullName $relCf
+                    if ($null -ne $hit) { return $hit }
+                }
+            }
+        }
+
+        # Fallback 2: gradle/libs.versions.toml ([versions] section explicit java/jdk/jvm key)
+        $tomlPath = Join-Path $RootDir 'gradle/libs.versions.toml'
+        if (Test-Path -LiteralPath $tomlPath -PathType Leaf) {
+            $inVersions = $false
+            foreach ($line in ([System.IO.File]::ReadAllText($tomlPath) -split "\r?\n")) {
+                $trimLine = ($line -replace '#.*$', '').Trim()
+                if ([string]::IsNullOrWhiteSpace($trimLine)) { continue }
+                if ($trimLine -match '^\[([^\]]+)\]$') {
+                    $inVersions = ($Matches[1].Trim() -eq 'versions')
+                    continue
+                }
+                if ($inVersions -and $trimLine -match '^(java|jdk|jvm|java[-_]?version|jdk[-_]?version|jvm[-_]?toolchain)\s*=\s*[''"]?(1[._]\d+|\d+)[''"]?\s*$') {
+                    $major = ConvertTo-JdkMajorVersion -RawVersion $Matches[2]
+                    if ($null -ne $major) {
+                        return [pscustomobject]@{
+                            BuildTool = 'Gradle'
+                            Major     = $major
+                            Raw       = $Matches[2]
+                            Source    = "gradle/libs.versions.toml:$($Matches[1])"
+                        }
+                    }
+                }
+            }
+        }
+
+        # Fallback 3: first-level subproject build.gradle(.kts) declared in settings.gradle(.kts)
+        $subModules = [System.Collections.Generic.List[string]]::new()
+        foreach ($sf in @('settings.gradle', 'settings.gradle.kts')) {
+            $sp = Join-Path $RootDir $sf
+            if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) { continue }
+            $cleanSettings = [regex]::Replace([System.IO.File]::ReadAllText($sp), '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
+            foreach ($im in [regex]::Matches($cleanSettings, '(?s)\binclude\s*(?:\(([^)]*)\)|([^\r\n;]+))')) {
+                $argBlock = if ($im.Groups[1].Success) { $im.Groups[1].Value } else { $im.Groups[2].Value }
+                foreach ($sm in [regex]::Matches($argBlock, '[''"]([^''"]+)[''"]')) {
+                    $modRel = $sm.Groups[1].Value.Trim().TrimStart(':').Replace(':', '/')
+                    if (-not [string]::IsNullOrWhiteSpace($modRel) -and -not $subModules.Contains($modRel)) {
+                        $subModules.Add($modRel)
+                    }
+                }
+            }
+        }
+        foreach ($modRel in ($subModules | Sort-Object)) {
+            $modDir = Join-Path $RootDir $modRel
+            if (-not (Test-Path -LiteralPath $modDir -PathType Container)) { continue }
+            foreach ($bf in @('build.gradle', 'build.gradle.kts')) {
+                $hit = & $scanGradleBuildFile (Join-Path $modDir $bf) "$modRel/$bf"
+                if ($null -ne $hit) { return $hit }
+            }
+        }
+
+        return [pscustomobject]@{ BuildTool = 'Gradle'; Major = $null; Raw = ''; Source = $(if ($firstGradleSource) { $firstGradleSource } else { 'settings.gradle' }) }
     }
 
     return [pscustomobject]@{ BuildTool = 'None'; Major = $null; Raw = ''; Source = '' }

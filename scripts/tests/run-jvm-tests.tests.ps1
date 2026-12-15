@@ -1006,6 +1006,89 @@ include(
     $rCorruptForce = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $hostCorruptPol, '-CollaborationMode', 'Solo', '-Force')
     Assert-True ($rCorruptForce.ExitCode -eq 0) 'init-host -Force recovers corrupted project-policy.json' $rCorruptForce.Output
 
+    # 6c7. Round-13 regressions: Maven -pl -am transitive upstream Surefire scope, Gradle multi-module JDK fallbacks, Team .gitignore cleanup
+    # 6c7-1. Transitive upstream reactor dependency lacking Surefire 3.x must force fallback for -Project game
+    $amRoot = Join-Path $tempRoot 'pom-am-upstream-sf'
+    [System.IO.Directory]::CreateDirectory((Join-Path $amRoot 'common')) | Out-Null
+    [System.IO.Directory]::CreateDirectory((Join-Path $amRoot 'core')) | Out-Null
+    [System.IO.Directory]::CreateDirectory((Join-Path $amRoot 'game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $amRoot 'pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>root</artifactId><packaging>pom</packaging><modules><module>common</module><module>core</module><module>game</module></modules></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $amRoot 'common/pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>common</artifactId></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $amRoot 'core/pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>core</artifactId><dependencies><dependency><groupId>org.ex</groupId><artifactId>common</artifactId></dependency></dependencies><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></build></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $amRoot 'game/pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>game</artifactId><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>core</artifactId></dependency></dependencies><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></build></project>'))
+    $amAllDirs = @(Get-MavenModuleDirectories -RootDir $amRoot -ExplicitProject 'game')
+    $amGameScope = @(Get-MavenSurefireScopeDirectories -RootDir $amRoot -ExplicitProject 'game' -AllModuleDirs $amAllDirs)
+    Assert-True ($amGameScope.Count -eq 3) 'Get-MavenSurefireScopeDirectories walks transitive upstream reactor dependencies (game -> core -> common)' ($amGameScope -join ',')
+    Assert-True (-not (Test-MavenPomDeclaresSurefire -ModuleDirs $amGameScope)) 'Upstream reactor dependency missing Surefire 3.x must trigger fallback for -Project game -am'
+
+    # 6c7-2. External dependency sharing artifactId name must NOT pull unrelated sibling into scope
+    $amExtRoot = Join-Path $tempRoot 'pom-am-ext-dep'
+    [System.IO.Directory]::CreateDirectory((Join-Path $amExtRoot 'common')) | Out-Null
+    [System.IO.Directory]::CreateDirectory((Join-Path $amExtRoot 'game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $amExtRoot 'pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>root</artifactId><packaging>pom</packaging><modules><module>common</module><module>game</module></modules></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $amExtRoot 'common/pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>common</artifactId></project>'))
+    [System.IO.File]::WriteAllBytes((Join-Path $amExtRoot 'game/pom.xml'), $utf8NoBom.GetBytes('<project><groupId>org.ex</groupId><artifactId>game</artifactId><dependencies><dependency><groupId>com.thirdparty</groupId><artifactId>common</artifactId></dependency></dependencies><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.0</version></plugin></plugins></build></project>'))
+    $amExtAll = @(Get-MavenModuleDirectories -RootDir $amExtRoot -ExplicitProject 'game')
+    $amExtScope = @(Get-MavenSurefireScopeDirectories -RootDir $amExtRoot -ExplicitProject 'game' -AllModuleDirs $amExtAll)
+    Assert-True ($amExtScope.Count -eq 1 -and (Test-MavenPomDeclaresSurefire -ModuleDirs $amExtScope)) 'External dependency with different groupId must not match sibling reactor module' ($amExtScope -join ',')
+
+    # 6c7-3. Gradle multi-module JDK fallback: buildSrc convention plugin, gradle/libs.versions.toml, and subproject build.gradle.kts
+    $gradConvDir = Join-Path $tempRoot 'gradle-buildsrc-jdk'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradConvDir 'buildSrc/src/main/kotlin')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradConvDir 'settings.gradle.kts'), $utf8NoBom.GetBytes("rootProject.name = `"conv-game`"`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradConvDir 'build.gradle.kts'), $utf8NoBom.GetBytes("// root build script delegates toolchain to buildSrc`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradConvDir 'buildSrc/src/main/kotlin/java-conventions.gradle.kts'), $utf8NoBom.GetBytes("java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradConvDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradConvDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rDocConv = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $gradConvDir) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocConv.ExitCode -eq 0 -and $rDocConv.Output -match '\[PASS\] JDK Version Match' -and $rDocConv.Output -match 'buildSrc/src/main/kotlin/java-conventions\.gradle\.kts') 'doctor-stack resolves Gradle target JDK from buildSrc convention plugin' $rDocConv.Output
+    $rInitConv = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $gradConvDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitConv.ExitCode -eq 0 -and ([System.IO.File]::ReadAllText((Join-Path $gradConvDir '.ai-workspace/context/project-summary.md'))) -match 'JDK 21') 'init-host resolves Gradle target JDK from buildSrc convention plugin' $rInitConv.Output
+
+    $gradTomlDir = Join-Path $tempRoot 'gradle-toml-jdk'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradTomlDir 'gradle')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradTomlDir 'settings.gradle.kts'), $utf8NoBom.GetBytes("rootProject.name = `"toml-game`"`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradTomlDir 'gradle/libs.versions.toml'), $utf8NoBom.GetBytes("[versions]`njava = `"21`"`n[libraries]`nguava = `"33.0.0`"`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradTomlDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradTomlDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rDocToml = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $gradTomlDir) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocToml.ExitCode -eq 0 -and $rDocToml.Output -match '\[PASS\] JDK Version Match' -and $rDocToml.Output -match 'libs\.versions\.toml') 'doctor-stack resolves Gradle target JDK from gradle/libs.versions.toml' $rDocToml.Output
+    $rInitToml = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $gradTomlDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitToml.ExitCode -eq 0 -and ([System.IO.File]::ReadAllText((Join-Path $gradTomlDir '.ai-workspace/context/project-summary.md'))) -match 'JDK 21') 'init-host resolves Gradle target JDK from gradle/libs.versions.toml' $rInitToml.Output
+
+    $gradSubDir = Join-Path $tempRoot 'gradle-submod-jdk'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradSubDir 'game')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradSubDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'sub-game'`ninclude ':game'`n"))
+    [System.IO.File]::WriteAllBytes((Join-Path $gradSubDir 'game/build.gradle.kts'), $utf8NoBom.GetBytes("kotlin { jvmToolchain(21) }`n"))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradSubDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradSubDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rDocSub = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $gradSubDir) -EnvOverrides $mockJdkEnv
+    Assert-True ($rDocSub.ExitCode -eq 0 -and $rDocSub.Output -match '\[PASS\] JDK Version Match' -and $rDocSub.Output -match 'game/build\.gradle\.kts') 'doctor-stack resolves Gradle target JDK from included subproject build script' $rDocSub.Output
+    $rInitSub = Invoke-PwshScript -ScriptPath $initHostScript -Arguments @('-WorkspaceRoot', $gradSubDir, '-CollaborationMode', 'Solo')
+    Assert-True ($rInitSub.ExitCode -eq 0 -and ([System.IO.File]::ReadAllText((Join-Path $gradSubDir '.ai-workspace/context/project-summary.md'))) -match 'JDK 21') 'init-host resolves Gradle target JDK from included subproject build script' $rInitSub.Output
+
+    # 6c7-4. Team .gitignore omits redundant .ai-workspace/.runtime/ and .ai-specs/.runtime/, and Solo->Team -Force cleans them
+    Assert-True (($teamGitignore -notmatch '(?m)^\.ai-workspace/\.runtime/?$') -and ($teamGitignore -notmatch '(?m)^\.ai-specs/\.runtime/?$')) 'Team .gitignore omits redundant .runtime sub-entries when whole dirs are ignored' $teamGitignore
+    Assert-True (($switchedGi -notmatch '(?m)^\.ai-workspace/\.runtime/?$') -and ($switchedGi -notmatch '(?m)^\.ai-specs/\.runtime/?$')) 'Solo->Team -Force removes redundant .runtime sub-entries' $switchedGi
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'

@@ -172,6 +172,9 @@ function Get-MavenSurefireScopeDirectories {
         return $AllModuleDirs
     }
     $artifactMap = @{}
+    $reactorByGav = @{}
+    $reactorByArtNoGroup = @{}
+    $pomInfoByDir = @{}
     foreach ($dir in $AllModuleDirs) {
         $pomPath = Join-Path $dir 'pom.xml'
         if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { continue }
@@ -180,12 +183,17 @@ function Get-MavenSurefireScopeDirectories {
             $art = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="artifactId"]')
             $grp = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="groupId"]')
             if ($null -eq $grp) { $grp = $pXml.SelectSingleNode('/*[local-name()="project"]/*[local-name()="parent"]/*[local-name()="groupId"]') }
+            $grpText = if ($null -ne $grp -and -not [string]::IsNullOrWhiteSpace($grp.InnerText)) { $grp.InnerText.Trim() } else { '' }
+            $pomInfoByDir[$dir] = [pscustomobject]@{ Xml = $pXml; GroupId = $grpText }
             if ($null -ne $art -and -not [string]::IsNullOrWhiteSpace($art.InnerText)) {
                 $aName = $art.InnerText.Trim()
                 if (-not $artifactMap.ContainsKey(":$aName")) { $artifactMap[":$aName"] = $dir }
                 if (-not $artifactMap.ContainsKey($aName)) { $artifactMap[$aName] = $dir }
-                if ($null -ne $grp -and -not [string]::IsNullOrWhiteSpace($grp.InnerText)) {
-                    $artifactMap["$($grp.InnerText.Trim()):$aName"] = $dir
+                if (-not [string]::IsNullOrWhiteSpace($grpText)) {
+                    $artifactMap["$grpText`:$aName"] = $dir
+                    $reactorByGav["$grpText`:$aName"] = $dir
+                } else {
+                    if (-not $reactorByArtNoGroup.ContainsKey($aName)) { $reactorByArtNoGroup[$aName] = $dir }
                 }
             }
         } catch {}
@@ -193,6 +201,7 @@ function Get-MavenSurefireScopeDirectories {
 
     $scope = [System.Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $bfsQueue = [System.Collections.Generic.Queue[string]]::new()
     foreach ($projToken in ($ExplicitProject -split ',')) {
         $rawTok = $projToken.Trim()
         if ([string]::IsNullOrWhiteSpace($rawTok) -or $rawTok.StartsWith('!')) { continue }
@@ -211,6 +220,37 @@ function Get-MavenSurefireScopeDirectories {
         }
         if ($null -ne $projDir -and $seen.Add($projDir)) {
             $scope.Add($projDir)
+            $bfsQueue.Enqueue($projDir)
+        }
+    }
+    # Maven -pl <Project> -am also executes surefire:test on transitive upstream reactor dependencies.
+    # Walk declared <dependencies> that resolve to sibling reactor modules so Surefire version probing
+    # covers every module that -am will actually execute, while still ignoring unrelated sibling modules.
+    while ($bfsQueue.Count -gt 0) {
+        $curDir = $bfsQueue.Dequeue()
+        if (-not $pomInfoByDir.ContainsKey($curDir)) { continue }
+        $info = $pomInfoByDir[$curDir]
+        $depNodes = $info.Xml.SelectNodes('/*[local-name()="project"]/*[local-name()="dependencies"]/*[local-name()="dependency"]')
+        if ($null -eq $depNodes) { continue }
+        foreach ($dep in $depNodes) {
+            $dArtNode = $dep.SelectSingleNode('*[local-name()="artifactId"]')
+            if ($null -eq $dArtNode -or [string]::IsNullOrWhiteSpace($dArtNode.InnerText)) { continue }
+            $dArt = $dArtNode.InnerText.Trim()
+            $dGrpNode = $dep.SelectSingleNode('*[local-name()="groupId"]')
+            $dGrp = if ($null -ne $dGrpNode) { ([string]$dGrpNode.InnerText).Trim() } else { '' }
+            if ($dGrp -eq '${project.groupId}' -or $dGrp -eq '${pom.groupId}') {
+                $dGrp = $info.GroupId
+            }
+            $upstreamDir = $null
+            if (-not [string]::IsNullOrWhiteSpace($dGrp) -and $reactorByGav.ContainsKey("$dGrp`:$dArt")) {
+                $upstreamDir = $reactorByGav["$dGrp`:$dArt"]
+            } elseif ($reactorByArtNoGroup.ContainsKey($dArt)) {
+                $upstreamDir = $reactorByArtNoGroup[$dArt]
+            }
+            if ($null -ne $upstreamDir -and $seen.Add($upstreamDir)) {
+                $scope.Add($upstreamDir)
+                $bfsQueue.Enqueue($upstreamDir)
+            }
         }
     }
     if ($scope.Count -eq 0) {
