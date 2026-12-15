@@ -1171,6 +1171,52 @@ exit 0
     $initGradJson = $rInitGradBat.Output | ConvertFrom-Json
     Assert-True ((@($initGradJson.nextSteps) -join "`n") -match 'tierGates\.T4\.requiredBatches') 'init-host nextSteps reminds user about optional T4 gate configuration' ($rInitGradBat.Output)
 
+    # 6c10. Round-18 regressions: Gradle structuralConfig rules, Gradle !ExcludeTest fail-fast, custom projectDir fallback scan, Generic JVM nextSteps hint, defect-catalog host-neutrality
+    $gradleBuildDiff = "diff --git a/game/build.gradle.kts b/game/build.gradle.kts`n--- a/game/build.gradle.kts`n+++ b/game/build.gradle.kts`n@@ -1 +1,2 @@`n+implementation(`"io.netty:netty-all:4.1`")`n"
+    $gradleCatalogDiff = "diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml`n+++ b/gradle/libs.versions.toml`n+netty = `"4.1`"`n"
+    $gradleDocMentionDiff = "diff --git a/docs/setup.md b/docs/setup.md`n+++ b/docs/setup.md`n+Edit build.gradle.kts or gradle.properties to set JDK 21.`n"
+    $hitGradBuild = $false; $hitGradCatalog = $false; $hitGradDoc = $false
+    foreach ($p in @($policyObj.riskPatterns.structuralConfig)) {
+        if ($gradleBuildDiff -match $p) { $hitGradBuild = $true }
+        if ($gradleCatalogDiff -match $p) { $hitGradCatalog = $true }
+        if ($gradleDocMentionDiff -match $p) { $hitGradDoc = $true }
+    }
+    Assert-True $hitGradBuild 'stack-policy structuralConfig matches Gradle build.gradle.kts diff' ''
+    Assert-True $hitGradCatalog 'stack-policy structuralConfig matches gradle/libs.versions.toml diff' ''
+    Assert-True (-not $hitGradDoc) 'stack-policy structuralConfig does not false-trigger on Markdown mentioning build.gradle.kts' ''
+
+    $rGradNeg = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradExplicitOnlyDir, '-Test', '!SlowTest')
+    Assert-True ($rGradNeg.ExitCode -ne 0 -and $rGradNeg.Output -match 'GRADLE_EXCLUDE_SELECTOR_UNSUPPORTED') 'run-jvm-tests fails fast on unsupported Gradle !ExcludeTest selector' $rGradNeg.Output
+
+    # Custom projectDir Gradle layout (settings.gradle maps :custom to external-sub/custom-mod) discovered via fallback scan when -Project omitted
+    $gradCustomDir = Join-Path $tempRoot 'gradle-custom-projectdir'
+    [System.IO.Directory]::CreateDirectory((Join-Path $gradCustomDir 'custom-layout/mod-a')) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $gradCustomDir 'settings.gradle'), $utf8NoBom.GetBytes("rootProject.name = 'custom-dir'`ninclude ':mod-a'`nproject(':mod-a').projectDir = file('custom-layout/mod-a')`n"))
+    $mockCustomGradlePs = Join-Path $gradCustomDir 'mock-custom-gradle.ps1'
+    $mockCustomGradleBody = @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
+$resDir = Join-Path (Get-Location).Path 'custom-layout/mod-a/build/test-results/test'
+[System.IO.Directory]::CreateDirectory($resDir) | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $resDir 'TEST-org.example.CustomDirTest.xml'), '<testsuite tests="1" skipped="0" failures="0" errors="0"><testcase classname="org.example.CustomDirTest" name="works()"/></testsuite>')
+exit 0
+'@
+    [System.IO.File]::WriteAllBytes($mockCustomGradlePs, $utf8NoBom.GetBytes($mockCustomGradleBody))
+    if ([System.OperatingSystem]::IsWindows()) {
+        $pwshPath = (Get-Process -Id $PID).Path
+        [System.IO.File]::WriteAllText((Join-Path $gradCustomDir 'gradlew.bat'), "@echo off`r`n`"$pwshPath`" -NoProfile -File `"$mockCustomGradlePs`" %*`r`n")
+    } else {
+        $gw = Join-Path $gradCustomDir 'gradlew'
+        [System.IO.File]::WriteAllBytes($gw, $utf8NoBom.GetBytes("#!/usr/bin/env sh`npwsh -NoProfile -File `"$mockCustomGradlePs`" `"`$@`"`n"))
+        & chmod +x $gw
+    }
+    $rGradCustom = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradCustomDir)
+    Assert-True ($rGradCustom.ExitCode -eq 0 -and $rGradCustom.Output -match 'JVM_TESTS_PASS: tool=gradle') 'run-jvm-tests discovers Gradle JUnit XML in custom projectDir via fallback scan' $rGradCustom.Output
+
+    $emptyJvmJson = $rTeamSub.Output | ConvertFrom-Json
+    Assert-True ((@($emptyJvmJson.nextSteps) -join "`n") -match 'No pom\.xml or build\.gradle') 'init-host nextSteps warns when empty Generic JVM repo defaults to Maven commands' $rTeamSub.Output
+    $defectCatText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'rules/defect-catalog.md'))
+    Assert-True (-not $defectCatText.Contains('logic-audit-game-server.md')) 'defect-catalog.md does not reference legacy host filename logic-audit-game-server.md' ''
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'

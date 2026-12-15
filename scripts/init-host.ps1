@@ -697,6 +697,9 @@ if (Test-Path -LiteralPath $vcPath -PathType Leaf) {
 if (-not $hasT4Batches) {
     $nextSteps += 'Optional T4 gate: configure tierGates.T4.requiredBatches in .ai-workspace/context/verification-commands.json before running T4 tasks (otherwise T4 Complete fails closed with T4_HOST_GATES_UNCONFIGURED; see .ai-stack/README.md)'
 }
+if ($meta.BuildTool -eq 'Generic JVM') {
+    $nextSteps += 'No pom.xml or build.gradle(.kts) detected yet; verification-commands.json defaulted to Maven commands. Once you add a build descriptor, update compile/compile-tests or re-run InitHost -Force.'
+}
 
 Write-Output ([ordered]@{
     status              = 'OK'

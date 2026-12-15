@@ -499,7 +499,11 @@ function Get-GradleSubprojectDirectories {
 }
 
 function Get-GradleTestReports {
-    param([string[]]$ProjectDirs)
+    param(
+        [string[]]$ProjectDirs,
+        [string]$RootDir = '',
+        [switch]$IncludeFallbackScan
+    )
     $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($dir in $ProjectDirs) {
@@ -508,6 +512,18 @@ function Get-GradleTestReports {
         foreach ($f in (Get-ChildItem -LiteralPath $resultsRoot -Recurse -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)) {
             if ($seen.Add($f.FullName)) {
                 $files.Add($f)
+            }
+        }
+    }
+    if ($IncludeFallbackScan -and -not [string]::IsNullOrWhiteSpace($RootDir) -and (Test-Path -LiteralPath $RootDir -PathType Container)) {
+        $normRoot = [System.IO.Path]::GetFullPath($RootDir)
+        foreach ($f in (Get-ChildItem -LiteralPath $normRoot -Recurse -File -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)) {
+            $rel = [System.IO.Path]::GetRelativePath($normRoot, $f.FullName).Replace('\', '/')
+            if ($rel -match '(^|/)(\.git|\.gradle|\.ai-sop|\.ai-stack|\.ai-workspace|\.ai-specs|buildSrc)/') { continue }
+            if ($rel -match '(^|/)build/test-results/') {
+                if ($seen.Add($f.FullName)) {
+                    $files.Add($f)
+                }
             }
         }
     }
@@ -604,8 +620,9 @@ if ($tool -eq 'Maven') {
 } else {
     $gradleCmd = Resolve-GradleExecutablePath -RootDir $hostRoot -ExplicitExecutable $GradleExecutable
     $projectDirs = @(Get-GradleSubprojectDirectories -RootDir $hostRoot -ExplicitProject $Project)
+    $useGradleFallbackScan = [string]::IsNullOrWhiteSpace($Project)
     $before = @{}
-    foreach ($file in (Get-GradleTestReports -ProjectDirs $projectDirs)) {
+    foreach ($file in (Get-GradleTestReports -ProjectDirs $projectDirs -RootDir $hostRoot -IncludeFallbackScan:$useGradleFallbackScan)) {
         $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
     }
 
@@ -614,6 +631,9 @@ if ($tool -eq 'Maven') {
         foreach ($rawToken in ($Test -split ',')) {
             $token = $rawToken.Trim()
             if ([string]::IsNullOrWhiteSpace($token)) { continue }
+            if ($token.StartsWith('!')) {
+                throw "GRADLE_EXCLUDE_SELECTOR_UNSUPPORTED: Gradle --tests does not support Surefire negation selector '$token'. Use positive class/method patterns or configure exclude filters in build.gradle."
+            }
             if ($token.Contains('#')) {
                 $parts = $token -split '#', 2
                 $classPart = $parts[0].Trim()
@@ -675,7 +695,7 @@ if ($tool -eq 'Maven') {
         if ($exitCode -ne 0) {
             exit $exitCode
         }
-        $afterReports = @(Get-GradleTestReports -ProjectDirs $projectDirs)
+        $afterReports = @(Get-GradleTestReports -ProjectDirs $projectDirs -RootDir $hostRoot -IncludeFallbackScan:$useGradleFallbackScan)
         $evidence = Assert-JvmTestEvidence `
             -ReportFiles $afterReports `
             -Before $before `

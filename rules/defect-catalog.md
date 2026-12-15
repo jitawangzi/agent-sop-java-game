@@ -5,7 +5,7 @@
 ## 使用范围与宿主叠加约定
 
 - **适用角色**：供 `logic-auditor`、`design-reviewer`、`implementation-auditor` 在高风险专项审查时使用，也供开发工程师在实现与自查阶段提前拦截隐患；本文件本身不为 T1/T2 额外增加独立审批门禁。
-- **宿主项目叠加**：宿主项目可在第 3 层创建 `.ai-workspace/context/defect-checkpoints.md`（或兼容既有 `.ai-workspace/context/logic-audit-game-server.md`），将本目录中的通用缺陷模式映射到宿主具体的存储框架、玩家队列、时钟工具与验证命令。
+- **宿主项目叠加**：宿主项目可在第 3 层创建 `.ai-workspace/context/defect-checkpoints.md`，将本目录中的通用缺陷模式映射到宿主具体的存储框架、玩家队列、时钟工具与验证命令。
 - **审计证据纪律**：必须以当前源码与功能规格为证据；与强制规范冲突必须如实报告，不能以“设计已批准”豁免。报告中需标明实际检查项与不适用项及原因，不得把勾选清单冒充已执行测试。
 
 ---
