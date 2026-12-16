@@ -60,6 +60,8 @@ pwsh -NoProfile -File ./ai-sop.ps1 InitHost -Stack <agent-sop-java-game-repo-url
 ```
 
 > **T4 强门禁说明**：L2 默认生成的 `.ai-workspace/context/verification-commands.json` 为保持领域中立，未预置 `tierGates.T4.requiredBatches`（T1/T2/T3 不受影响；直接以 T4 完结会按 fail-closed 触发 `T4_HOST_GATES_UNCONFIGURED`）。需要启用 T4 业务验收硬门禁时，请在宿主 `.ai-workspace/context/verification-commands.json` 中声明本服 `tierGates.T4.requiredBatches` 及对应验收 Profile。
+>
+> **VCS 交付策略默认说明**：`InitHost -CollaborationMode Team` 默认生成 `vcsDeliveryPolicy.hostCode = "manual"`（宿主代码由人工审阅提交），如需改为 `"local-commit-only"` 或 `"auto-push"`，请在宿主 `.ai-workspace/context/project-policy.json` 中显式覆盖。
 
 ### 日常同步与诊断
 

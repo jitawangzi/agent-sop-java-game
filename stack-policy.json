@@ -29,7 +29,7 @@
     ],
     "structuralConfig": [
       "(?ims)^\\+\\+\\+\\s+(?:b/)?[^\\r\\n]*pom\\.xml(?:\\s|$)(?:(?!^(?:diff --git |\\+\\+\\+\\s)).)*?^\\+(?!\\+\\+)[^\\r\\n]*(?-i:<(?:module|dependency|plugin|release|java\\.version|maven\\.compiler\\.(?:release|source|target))>)",
-      "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+a/)[^\\r\\n]*(?:^|/)?(?:build\\.gradle(?:\\.kts)?|settings\\.gradle(?:\\.kts)?|gradle/libs\\.versions\\.toml|gradle\\.properties)(?:\\s|$)",
+      "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+a/)(?:[^\\r\\n/]*/)*(?:build\\.gradle(?:\\.kts)?|settings\\.gradle(?:\\.kts)?|gradle/libs\\.versions\\.toml|gradle\\.properties)(?:\\s|$)",
       "(?im)^(?:\\+\\+\\+\\s+(?:b/)?|diff --git\\s+).*?(?:gamedata|tables|configs?|excel)/[^\\r\\n]*\\.(?:xml|json|xlsx|bytes|bin|proto|properties|ya?ml)\\b"
     ],
     "custom": [

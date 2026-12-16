@@ -1217,6 +1217,26 @@ exit 0
     $defectCatText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'rules/defect-catalog.md'))
     Assert-True (-not $defectCatText.Contains('logic-audit-game-server.md')) 'defect-catalog.md does not reference legacy host filename logic-audit-game-server.md' ''
 
+    # 6c11. Round-19 regressions: custom projectDir + explicit -Project, strict Gradle filename boundary in structuralConfig, doctor-stack missing javac on unversioned pom.xml
+    $rGradCustomExplicit = Invoke-PwshScript -ScriptPath $runnerScript -Arguments @('-WorkspaceRoot', $gradCustomDir, '-Project', 'mod-a')
+    Assert-True ($rGradCustomExplicit.ExitCode -eq 0 -and $rGradCustomExplicit.Output -match 'JVM_TESTS_PASS: tool=gradle') 'run-jvm-tests discovers Gradle JUnit XML when -Project targets custom projectDir' $rGradCustomExplicit.Output
+
+    $sampleGradleDiff = "diff --git a/docs/sample-build.gradle b/docs/sample-build.gradle`n+++ b/docs/sample-build.gradle`n+plugins {}`n"
+    $fooSettingsDiff = "diff --git a/foo-settings.gradle.kts b/foo-settings.gradle.kts`n+++ b/foo-settings.gradle.kts`n+include(`":a`")`n"
+    $hitSampleGrad = $false; $hitFooSettings = $false
+    foreach ($p in @($policyObj.riskPatterns.structuralConfig)) {
+        if ($sampleGradleDiff -match $p) { $hitSampleGrad = $true }
+        if ($fooSettingsDiff -match $p) { $hitFooSettings = $true }
+    }
+    Assert-True (-not $hitSampleGrad) 'stack-policy structuralConfig must not match docs/sample-build.gradle' ''
+    Assert-True (-not $hitFooSettings) 'stack-policy structuralConfig must not match foo-settings.gradle.kts' ''
+
+    $unverPomDir = Join-Path $tempRoot 'unversioned-pom-no-jdk'
+    [System.IO.Directory]::CreateDirectory($unverPomDir) | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $unverPomDir 'pom.xml'), $utf8NoBom.GetBytes('<project><artifactId>no-jdk-ver</artifactId></project>'))
+    $rDocNoJdk = Invoke-PwshScript -ScriptPath $doctorScript -Arguments @('-WorkspaceRoot', $unverPomDir) -EnvOverrides @{ JAVA_HOME = (Join-Path $tempRoot 'nonexistent-jdk-home') }
+    Assert-True ($rDocNoJdk.ExitCode -ne 0 -and $rDocNoJdk.Output -match '\[FAIL\] JDK Version Match\s+JDK_UNAVAILABLE' -and $rDocNoJdk.Output -notmatch 'active javac=JDK\s*$') 'doctor-stack fails JDK Version Match when javac is unavailable on unversioned pom.xml' $rDocNoJdk.Output
+
     # 6d. 与 L1 agent-sop Schema & check-workspace-base.ps1 端到端联动校验
     if ($null -ne $l1SopRoot) {
         $checkBaseScript = Join-Path $l1SopRoot 'scripts/check-workspace-base.ps1'

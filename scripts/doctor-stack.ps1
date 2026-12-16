@@ -384,12 +384,13 @@ if ($null -ne $hostJdk.Major) {
     if ($hostJdk.PSObject.Properties['ParseError'] -and -not [string]::IsNullOrWhiteSpace([string]$hostJdk.ParseError)) {
         Add-StackCheck -Name 'JDK Version Match' -Pass $false "POM_PARSE_ERROR: failed to parse pom.xml: $($hostJdk.ParseError)"
     } else {
-        $note = if ($hostJdk.BuildTool -eq 'None') {
-            "WARN: no pom.xml or build.gradle* found in $ws"
+        if ($hostJdk.BuildTool -eq 'None') {
+            Add-StackCheck -Name 'JDK Version Match' -Pass $true "WARN: no pom.xml or build.gradle* found in $ws"
+        } elseif ($null -eq $javacMajor) {
+            Add-StackCheck -Name 'JDK Version Match' -Pass $false "JDK_UNAVAILABLE: no explicit target JDK declared in $($hostJdk.Source), and javac is unavailable"
         } else {
-            "no explicit target JDK declared in $($hostJdk.Source); active javac=JDK $javacMajor"
+            Add-StackCheck -Name 'JDK Version Match' -Pass $true "no explicit target JDK declared in $($hostJdk.Source); active javac=JDK $javacMajor"
         }
-        Add-StackCheck -Name 'JDK Version Match' -Pass $true $note
     }
 }
 

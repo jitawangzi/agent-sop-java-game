@@ -457,12 +457,25 @@ function Get-GradleSubprojectDirectories {
     $normRoot = [System.IO.Path]::GetFullPath($RootDir)
     [void]$dirs.Add($normRoot)
 
+    $customProjectDirs = @{}
     foreach ($settingsName in @('settings.gradle', 'settings.gradle.kts')) {
         $settingsPath = Join-Path $normRoot $settingsName
         if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { continue }
         $raw = [System.IO.File]::ReadAllText($settingsPath)
         # String-preserving single-pass strip of /* ... */ and // ... comments (preserves URLs & Ant globs in quotes).
         $noComments = [regex]::Replace($raw, '(?s)("(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|/\*.*?\*/|//[^\r\n]*', '$1')
+        # Parse custom projectDir remappings (e.g. project(':mod-a').projectDir = file('custom/mod-a') or File(rootDir, 'custom/mod-a')).
+        foreach ($pdMatch in [regex]::Matches($noComments, '(?m)project\s*\(\s*[''"]([^''"]+)[''"]\s*\)\s*\.projectDir\s*=\s*(?:(?:new\s+)?File\s*\(\s*[^,)]+,\s*|file\s*\(\s*)[''"]([^''"]+)[''"]\s*\)')) {
+            $projKey = ($pdMatch.Groups[1].Value.Trim() -replace '[/\\]+', ':').Trim(':')
+            $mappedRel = $pdMatch.Groups[2].Value.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($projKey) -and -not [string]::IsNullOrWhiteSpace($mappedRel)) {
+                $mappedDir = if ([System.IO.Path]::IsPathRooted($mappedRel)) { [System.IO.Path]::GetFullPath($mappedRel) } else { [System.IO.Path]::GetFullPath((Join-Path $normRoot $mappedRel)) }
+                $customProjectDirs[$projKey] = $mappedDir
+                if (Test-Path -LiteralPath $mappedDir -PathType Container) {
+                    [void]$dirs.Add($mappedDir)
+                }
+            }
+        }
         $argLists = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($noComments, '(?s)\binclude\s*\(([^)]+)\)')) {
             $argLists.Add($m.Groups[1].Value)
@@ -472,10 +485,14 @@ function Get-GradleSubprojectDirectories {
         }
         foreach ($argList in $argLists) {
             foreach ($tokenMatch in [regex]::Matches($argList, '[''"]([^''"]+)[''"]')) {
-                $subName = $tokenMatch.Groups[1].Value.Trim().TrimStart(':')
+                $subName = ($tokenMatch.Groups[1].Value.Trim() -replace '[/\\]+', ':').Trim(':')
                 if ([string]::IsNullOrWhiteSpace($subName)) { continue }
-                $relPath = $subName -replace ':', [System.IO.Path]::DirectorySeparatorChar
-                $subDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+                $subDir = if ($customProjectDirs.ContainsKey($subName)) {
+                    $customProjectDirs[$subName]
+                } else {
+                    $relPath = $subName -replace ':', [System.IO.Path]::DirectorySeparatorChar
+                    [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+                }
                 if (Test-Path -LiteralPath $subDir -PathType Container) {
                     [void]$dirs.Add($subDir)
                 }
@@ -487,8 +504,12 @@ function Get-GradleSubprojectDirectories {
         foreach ($p in ($ExplicitProject -split ',')) {
             $clean = ($p.Trim() -replace '[/\\]+', ':').Trim(':')
             if ([string]::IsNullOrWhiteSpace($clean)) { continue }
-            $relPath = $clean -replace ':', [System.IO.Path]::DirectorySeparatorChar
-            $subDir = [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+            $subDir = if ($customProjectDirs.ContainsKey($clean)) {
+                $customProjectDirs[$clean]
+            } else {
+                $relPath = $clean -replace ':', [System.IO.Path]::DirectorySeparatorChar
+                [System.IO.Path]::GetFullPath((Join-Path $normRoot $relPath))
+            }
             if (Test-Path -LiteralPath $subDir -PathType Container) {
                 [void]$dirs.Add($subDir)
             }
@@ -621,6 +642,19 @@ if ($tool -eq 'Maven') {
     $gradleCmd = Resolve-GradleExecutablePath -RootDir $hostRoot -ExplicitExecutable $GradleExecutable
     $projectDirs = @(Get-GradleSubprojectDirectories -RootDir $hostRoot -ExplicitProject $Project)
     $useGradleFallbackScan = [string]::IsNullOrWhiteSpace($Project)
+    if (-not $useGradleFallbackScan) {
+        # If an explicitly specified -Project does not resolve to a conventional subproject dir (e.g. dynamic projectDir remapping),
+        # enable recursive fallback scan so JUnit XML reports are never silently missed.
+        foreach ($p in ($Project -split ',')) {
+            $clean = ($p.Trim() -replace '[/\\]+', ':').Trim(':')
+            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+            $defaultCandidate = [System.IO.Path]::GetFullPath((Join-Path $hostRoot ($clean -replace ':', [System.IO.Path]::DirectorySeparatorChar)))
+            if (-not (Test-Path -LiteralPath $defaultCandidate -PathType Container) -and $projectDirs.Count -le 1) {
+                $useGradleFallbackScan = $true
+                break
+            }
+        }
+    }
     $before = @{}
     foreach ($file in (Get-GradleTestReports -ProjectDirs $projectDirs -RootDir $hostRoot -IncludeFallbackScan:$useGradleFallbackScan)) {
         $before[$file.FullName] = $file.LastWriteTimeUtc.Ticks
