@@ -38,6 +38,27 @@ public final class StatefulFailureReport {
 	public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
 			int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
 			FailurePhase failurePhase, String failureKey, String failureMessage,
+			List<RecordedStep> minimalSteps, Throwable rootCause) {
+		this(masterSeed, failingTrialSeed, failingTrialIndex, originalStepCount, shrunkStepCount, shrinkEvaluations,
+				failurePhase, failureKey, failureMessage, minimalSteps, rootCause,
+				StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS, ZoneId.systemDefault().getId(),
+				StatefulRunConfig.DEFAULT_MAX_STEPS, StatefulRunConfig.DEFAULT_MAX_SHRINK_ATTEMPTS);
+	}
+
+	public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
+			int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
+			FailurePhase failurePhase, String failureKey, String failureMessage,
+			List<RecordedStep> minimalSteps, Throwable rootCause,
+			long baseClockEpochMillis, String zoneId) {
+		this(masterSeed, failingTrialSeed, failingTrialIndex, originalStepCount, shrunkStepCount, shrinkEvaluations,
+				failurePhase, failureKey, failureMessage, minimalSteps, rootCause,
+				baseClockEpochMillis, zoneId,
+				StatefulRunConfig.DEFAULT_MAX_STEPS, StatefulRunConfig.DEFAULT_MAX_SHRINK_ATTEMPTS);
+	}
+
+	public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
+			int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
+			FailurePhase failurePhase, String failureKey, String failureMessage,
 			List<RecordedStep> minimalSteps, Throwable rootCause,
 			long baseClockEpochMillis, String zoneId,
 			int maxSteps, int maxShrinkAttempts) {
@@ -56,6 +77,22 @@ public final class StatefulFailureReport {
 		this.zoneId = zoneId != null && !zoneId.isBlank() ? zoneId : ZoneId.systemDefault().getId();
 		this.maxSteps = maxSteps;
 		this.maxShrinkAttempts = maxShrinkAttempts;
+	}
+
+	public long getBaseClockEpochMillis() {
+		return baseClockEpochMillis;
+	}
+
+	public String getZoneId() {
+		return zoneId;
+	}
+
+	public int getMaxSteps() {
+		return maxSteps;
+	}
+
+	public int getMaxShrinkAttempts() {
+		return maxShrinkAttempts;
 	}
 
 	public long getMasterSeed() {

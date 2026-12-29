@@ -646,7 +646,7 @@ public class ZeroBugKitPlatformSelfTest {
 
 		@Override
 		public ActionKind kind() {
-			return ActionKind.EVIL_TIME_DAY5;
+			return ActionKind.EVIL_ADVANCE_DAY5;
 		}
 
 		@Override

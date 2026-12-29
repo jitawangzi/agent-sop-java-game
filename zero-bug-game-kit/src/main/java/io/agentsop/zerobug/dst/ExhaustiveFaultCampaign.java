@@ -70,9 +70,15 @@ public final class ExhaustiveFaultCampaign {
 				if (vme != null) {
 					throw vme;
 				}
-				QualityInvariantError qie = QualityInvariantError.findInChain(caught);
-				if (qie != null) {
-					throw qie;
+				QualityInvariantError.InvariantErrorInfo inv = QualityInvariantError.findAnyInvariantInChain(caught);
+				if (inv != null) {
+					if (inv.original() instanceof Error err) {
+						throw err;
+					}
+					if (inv.original() instanceof RuntimeException re) {
+						throw re;
+					}
+					throw new QualityInvariantError(inv.invariantCode(), inv.entityId(), inv.contextSummary(), inv.original());
 				}
 				InjectedCutPointFaultException expectedFault = InjectedCutPointFaultException.findInChain(caught);
 				if (expectedFault != null) {
@@ -165,6 +171,20 @@ public final class ExhaustiveFaultCampaign {
 			VirtualMachineError vme = QualityInvariantError.findVirtualMachineErrorInChain(t);
 			if (vme != null) {
 				throw vme;
+			}
+			QualityInvariantError.InvariantErrorInfo innerInv = QualityInvariantError.findAnyInvariantInChain(t);
+			if (innerInv != null) {
+				log.error("第 {}/{} 切点对账触发底层架构不变量违背 seed={} label={}",
+						cutPoint, totalCutPoints, seed, cutLabel, innerInv.original());
+				throw new QualityInvariantError(
+						CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+						entityId,
+						"seed=" + seed + ", faultKind=" + faultKind
+								+ ", cutPoint=" + cutPoint + "/" + totalCutPoints
+								+ ", label=" + cutLabel
+								+ ", innerCode=" + innerInv.invariantCode()
+								+ ", detail=" + innerInv.contextSummary(),
+						innerInv.original());
 			}
 			log.error("第 {}/{} 切点总账与状态守恒对账失败 seed={} label={} kind={}",
 					cutPoint, totalCutPoints, seed, cutLabel, faultKind, t);

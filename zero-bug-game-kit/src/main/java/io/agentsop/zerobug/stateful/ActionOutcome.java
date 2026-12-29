@@ -3,7 +3,6 @@ package io.agentsop.zerobug.stateful;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -24,7 +23,7 @@ public final class ActionOutcome {
 		this.skipped = skipped;
 		this.summary = summary != null ? summary : "";
 		this.response = response != null
-				? Collections.unmodifiableMap(new LinkedHashMap<>(response))
+				? RecordedStep.deepCopyUnmodifiableMap(response)
 				: Collections.emptyMap();
 		this.payload = payload;
 	}
@@ -41,13 +40,17 @@ public final class ActionOutcome {
 		return new ActionOutcome(errorCode, false, summary, Collections.emptyMap(), null);
 	}
 
-	public static ActionOutcome fromResponseMap(Map<String, Object> response) {
-		if (response == null) {
-			return new ActionOutcome(-1, false, "null response", Collections.emptyMap(), null);
+	public static ActionOutcome fromProtocolResponse(Map<String, Object> protoResponse) {
+		if (protoResponse == null) {
+			return new ActionOutcome(-1, false, "null protocol response", Collections.emptyMap(), null);
 		}
-		int code = extractErrorCode(response);
-		String msg = String.valueOf(response.getOrDefault("errorName", code == 0 ? "ok" : ("err=" + code)));
-		return new ActionOutcome(code, false, "err=" + code + "(" + msg + ")", response, null);
+		int code = extractErrorCode(protoResponse);
+		String msg = String.valueOf(protoResponse.getOrDefault("errorName", code == 0 ? "ok" : ("err=" + code)));
+		return new ActionOutcome(code, false, "err=" + code + "(" + msg + ")", protoResponse, null);
+	}
+
+	public static ActionOutcome fromResponseMap(Map<String, Object> response) {
+		return fromProtocolResponse(response);
 	}
 
 	public static ActionOutcome skipped(String reason) {

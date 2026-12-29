@@ -326,21 +326,21 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 			Throwable closeErr,
 			List<RecordedStep> recordedSteps,
 			int lastIdx) {
-		QualityInvariantError closeArch = QualityInvariantError.findInChain(closeErr);
+		QualityInvariantError.InvariantErrorInfo closeArch = QualityInvariantError.findAnyInvariantInChain(closeErr);
 		if (primaryFailure == null) {
 			return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, cleanupKey, closeErr, recordedSteps)
 					.withLastCandidateIndex(lastIdx);
 		}
 		if (closeArch != null && primaryFailure.getFailurePhase() != StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR) {
-			if (primaryFailure.getRootCause() != null && primaryFailure.getRootCause() != closeArch) {
-				closeArch.addSuppressed(primaryFailure.getRootCause());
+			if (primaryFailure.getRootCause() != null && primaryFailure.getRootCause() != closeArch.original()) {
+				closeArch.original().addSuppressed(primaryFailure.getRootCause());
 			}
 			return SequenceShrinker.ReplayResult.failed(
 					StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
-					closeArch.getInvariantCode(),
-					closeArch.getMessage(),
+					closeArch.invariantCode(),
+					closeArch.original().getMessage(),
 					new ArrayList<>(recordedSteps),
-					closeArch,
+					closeArch.original(),
 					primaryFailure.getLastCandidateIndex());
 		}
 		if (primaryFailure.getRootCause() != null && primaryFailure.getRootCause() != closeErr) {
@@ -454,13 +454,13 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 			} catch (VirtualMachineError vme) {
 				throw vme;
 			} catch (Throwable t) {
-				QualityInvariantError archErr = QualityInvariantError.findInChain(t);
+				QualityInvariantError.InvariantErrorInfo archErr = QualityInvariantError.findAnyInvariantInChain(t);
 				if (archErr != null) {
 					throw new StepVerificationException(
 							StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
-							archErr.getInvariantCode(),
-							archErr.getMessage(),
-							archErr);
+							archErr.invariantCode(),
+							archErr.original().getMessage(),
+							archErr.original());
 				}
 				throw new StepVerificationException(
 						StatefulFailureReport.FailurePhase.STATE_PARITY,
@@ -477,13 +477,13 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 				} catch (VirtualMachineError vme) {
 					throw vme;
 				} catch (Throwable t) {
-					QualityInvariantError archErr = QualityInvariantError.findInChain(t);
+					QualityInvariantError.InvariantErrorInfo archErr = QualityInvariantError.findAnyInvariantInChain(t);
 					if (archErr != null) {
 						throw new StepVerificationException(
 								StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
-								archErr.getInvariantCode(),
-								archErr.getMessage(),
-								archErr);
+								archErr.invariantCode(),
+								archErr.original().getMessage(),
+								archErr.original());
 					}
 					throw new StepVerificationException(
 							StatefulFailureReport.FailurePhase.INVARIANT_VIOLATION,
@@ -754,14 +754,14 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 			String defaultKey,
 			Throwable t,
 			List<RecordedStep> recordedSteps) {
-		QualityInvariantError archErr = QualityInvariantError.findInChain(t);
+		QualityInvariantError.InvariantErrorInfo archErr = QualityInvariantError.findAnyInvariantInChain(t);
 		if (archErr != null) {
 			return SequenceShrinker.ReplayResult.failed(
 					StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
-					archErr.getInvariantCode(),
-					archErr.getMessage(),
+					archErr.invariantCode(),
+					archErr.original().getMessage(),
 					new ArrayList<>(recordedSteps),
-					archErr);
+					archErr.original());
 		}
 		return SequenceShrinker.ReplayResult.failed(
 				defaultPhase,
@@ -771,11 +771,11 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 				t);
 	}
 
-	private static String safeModelSnapshot(ShadowModel model) {
+	private static Map<String, Object> safeModelSnapshot(ShadowModel model) {
 		try {
-			return formatValue(model.snapshotState(), new IdentityHashMap<>());
+			return model.snapshotState();
 		} catch (Throwable t) {
-			return "<snapshot-error:" + t.getMessage() + ">";
+			return Map.of("<snapshot-error>", String.valueOf(t.getMessage()));
 		}
 	}
 

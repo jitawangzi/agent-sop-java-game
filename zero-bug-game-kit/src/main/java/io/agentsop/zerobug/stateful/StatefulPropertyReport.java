@@ -11,18 +11,18 @@ import java.util.Map;
 public final class StatefulPropertyReport {
 
 	private final long masterSeed;
-	private final int triesExecuted;
+	private final int trialsExecuted;
 	private final int totalStepsExecuted;
-	private final long elapsedMillis;
+	private final long elapsedMs;
 	private final Map<ActionKind, Integer> actionKindCounts;
 	private final Map<String, Integer> actionNameCounts;
 
-	public StatefulPropertyReport(long masterSeed, int triesExecuted, int totalStepsExecuted, long elapsedMillis,
+	public StatefulPropertyReport(long masterSeed, int trialsExecuted, int totalStepsExecuted, long elapsedMs,
 			Map<ActionKind, Integer> actionKindCounts, Map<String, Integer> actionNameCounts) {
 		this.masterSeed = masterSeed;
-		this.triesExecuted = triesExecuted;
+		this.trialsExecuted = trialsExecuted;
 		this.totalStepsExecuted = totalStepsExecuted;
-		this.elapsedMillis = elapsedMillis;
+		this.elapsedMs = elapsedMs;
 		EnumMap<ActionKind, Integer> kindCopy = new EnumMap<>(ActionKind.class);
 		if (actionKindCounts != null) {
 			kindCopy.putAll(actionKindCounts);
@@ -37,16 +37,24 @@ public final class StatefulPropertyReport {
 		return masterSeed;
 	}
 
+	public int getTrialsExecuted() {
+		return trialsExecuted;
+	}
+
 	public int getTriesExecuted() {
-		return triesExecuted;
+		return trialsExecuted;
 	}
 
 	public int getTotalStepsExecuted() {
 		return totalStepsExecuted;
 	}
 
+	public long getElapsedMs() {
+		return elapsedMs;
+	}
+
 	public long getElapsedMillis() {
-		return elapsedMillis;
+		return elapsedMs;
 	}
 
 	public Map<ActionKind, Integer> getActionKindCounts() {
@@ -57,11 +65,16 @@ public final class StatefulPropertyReport {
 		return actionNameCounts;
 	}
 
+	public int getKindCount(ActionKind kind) {
+		return actionKindCounts.getOrDefault(kind, 0);
+	}
+
+	public int getActionCount(String actionName) {
+		return actionNameCounts.getOrDefault(actionName, 0);
+	}
+
 	public String formatSummary() {
-		return "[STATEFUL_PBT_PASS] masterSeed=" + masterSeed
-				+ " tries=" + triesExecuted
-				+ " totalSteps=" + totalStepsExecuted
-				+ " elapsedMs=" + elapsedMillis
-				+ " kinds=" + actionKindCounts;
+		return String.format("[STATEFUL_PBT_PASS] masterSeed=%d trials=%d totalSteps=%d elapsedMs=%d kinds=%s",
+				masterSeed, trialsExecuted, totalStepsExecuted, elapsedMs, actionKindCounts);
 	}
 }

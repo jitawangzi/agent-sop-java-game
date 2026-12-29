@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 零框架依赖的单线程确定性离散事件调度器（PriorityQueue 驱动虚拟时间推进）。
  * 同一 {@code (dueTimeMillis, seqId)} 按严格确定性全序出队，确保跨机器跨次运行事件顺序 100% 逐位一致。
  */
-public final class DeterministicEventScheduler {
+public final class DeterministicEventScheduler implements SimEventScheduler {
 
 	private static final int DEFAULT_MAX_EVENTS_PER_DRAIN = 100_000;
 

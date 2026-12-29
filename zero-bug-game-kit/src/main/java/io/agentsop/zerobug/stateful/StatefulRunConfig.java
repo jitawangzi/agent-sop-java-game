@@ -30,6 +30,13 @@ public final class StatefulRunConfig {
 	private final boolean verifyInvariantsEveryStep;
 	private final boolean verifyFinalColdReload;
 	private final long baseClockEpochMillis;
+	private final boolean enableEvilMidnight;
+	private final boolean enableEvilDay5;
+	private final boolean enableEvilBoundaryMillis;
+	private final boolean enableEvilColdReload;
+	private final boolean enableEvilRelogin;
+	private final boolean enableEvilReplayLastProtocol;
+	private final double evilActionWeightScale;
 
 	private StatefulRunConfig(Builder b) {
 		int effTries = b.tries;
@@ -63,11 +70,24 @@ public final class StatefulRunConfig {
 		if (effExplicitSeed == null && effTries < 1) {
 			throw new IllegalArgumentException("tries must be >= 1: " + effTries);
 		}
-		if (effMinSteps < 1 || effMaxSteps < effMinSteps) {
-			throw new IllegalArgumentException("invalid step range: [" + effMinSteps + ", " + effMaxSteps + "]");
+		if (effMinSteps < 1) {
+			throw new IllegalArgumentException("minSteps must be >= 1: " + effMinSteps);
+		}
+		if (effMaxSteps < 1) {
+			throw new IllegalArgumentException("maxSteps must be >= 1: " + effMaxSteps);
+		}
+		if (effMaxSteps < effMinSteps) {
+			throw new IllegalArgumentException("maxSteps < minSteps: " + effMaxSteps + " < " + effMinSteps);
 		}
 		if (effMaxShrink < 0) {
 			throw new IllegalArgumentException("maxShrinkAttempts must be >= 0: " + effMaxShrink);
+		}
+		if (b.evilActionWeightScale < 0.0 || !Double.isFinite(b.evilActionWeightScale)) {
+			throw new IllegalArgumentException("evilActionWeightScale must be finite and >= 0: " + b.evilActionWeightScale);
+		}
+		if (b.evilActionWeightScale > 0.0 && 0.25 * b.evilActionWeightScale <= 0.0) {
+			throw new IllegalArgumentException(
+					"evilActionWeightScale positive value underflows built-in evil action weights: " + b.evilActionWeightScale);
 		}
 
 		this.tries = effExplicitSeed != null ? 1 : effTries;
@@ -80,6 +100,13 @@ public final class StatefulRunConfig {
 		this.verifyInvariantsEveryStep = b.verifyInvariantsEveryStep;
 		this.verifyFinalColdReload = b.verifyFinalColdReload;
 		this.baseClockEpochMillis = b.baseClockEpochMillis;
+		this.enableEvilMidnight = b.enableEvilMidnight;
+		this.enableEvilDay5 = b.enableEvilDay5;
+		this.enableEvilBoundaryMillis = b.enableEvilBoundaryMillis;
+		this.enableEvilColdReload = b.enableEvilColdReload;
+		this.enableEvilRelogin = b.enableEvilRelogin;
+		this.enableEvilReplayLastProtocol = b.enableEvilReplayLastProtocol;
+		this.evilActionWeightScale = b.evilActionWeightScale;
 	}
 
 	public static Builder builder() {
@@ -130,12 +157,44 @@ public final class StatefulRunConfig {
 		return baseClockEpochMillis;
 	}
 
+	public boolean isEnableEvilMidnight() {
+		return enableEvilMidnight;
+	}
+
+	public boolean isEnableEvilDay5() {
+		return enableEvilDay5;
+	}
+
+	public boolean isEnableEvilBoundaryMillis() {
+		return enableEvilBoundaryMillis;
+	}
+
+	public boolean isEnableEvilColdReload() {
+		return enableEvilColdReload;
+	}
+
+	public boolean isEnableEvilRelogin() {
+		return enableEvilRelogin;
+	}
+
+	public boolean isEnableEvilReplayLastProtocol() {
+		return enableEvilReplayLastProtocol;
+	}
+
+	public double getEvilActionWeightScale() {
+		return evilActionWeightScale;
+	}
+
 	private static Long parseLongProp(String key) {
 		String raw = System.getProperty(key);
 		if (raw == null || raw.isBlank()) {
 			return null;
 		}
-		return Long.parseLong(raw.trim());
+		try {
+			return Long.parseLong(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Invalid long system property -D" + key + "='" + raw + "'", e);
+		}
 	}
 
 	private static Integer parseIntProp(String key) {
@@ -143,7 +202,11 @@ public final class StatefulRunConfig {
 		if (raw == null || raw.isBlank()) {
 			return null;
 		}
-		return Integer.parseInt(raw.trim());
+		try {
+			return Integer.parseInt(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Invalid integer system property -D" + key + "='" + raw + "'", e);
+		}
 	}
 
 	public static final class Builder {
@@ -158,6 +221,13 @@ public final class StatefulRunConfig {
 		private boolean verifyFinalColdReload = true;
 		private boolean honorSystemPropertyOverrides = true;
 		private long baseClockEpochMillis = DEFAULT_BASE_CLOCK_EPOCH_MILLIS;
+		private boolean enableEvilMidnight = true;
+		private boolean enableEvilDay5 = true;
+		private boolean enableEvilBoundaryMillis = true;
+		private boolean enableEvilColdReload = true;
+		private boolean enableEvilRelogin = true;
+		private boolean enableEvilReplayLastProtocol = true;
+		private double evilActionWeightScale = 1.0;
 
 		public Builder tries(int tries) {
 			this.tries = tries;
@@ -207,6 +277,51 @@ public final class StatefulRunConfig {
 
 		public Builder baseClockEpochMillis(long epochMillis) {
 			this.baseClockEpochMillis = epochMillis;
+			return this;
+		}
+
+		public Builder enableEvilMidnight(boolean enabled) {
+			this.enableEvilMidnight = enabled;
+			return this;
+		}
+
+		public Builder enableEvilDay5(boolean enabled) {
+			this.enableEvilDay5 = enabled;
+			return this;
+		}
+
+		public Builder enableEvilBoundaryMillis(boolean enabled) {
+			this.enableEvilBoundaryMillis = enabled;
+			return this;
+		}
+
+		public Builder enableEvilColdReload(boolean enabled) {
+			this.enableEvilColdReload = enabled;
+			return this;
+		}
+
+		public Builder enableEvilRelogin(boolean enabled) {
+			this.enableEvilRelogin = enabled;
+			return this;
+		}
+
+		public Builder enableEvilReplayLastProtocol(boolean enabled) {
+			this.enableEvilReplayLastProtocol = enabled;
+			return this;
+		}
+
+		public Builder evilActionWeightScale(double scale) {
+			this.evilActionWeightScale = scale;
+			return this;
+		}
+
+		public Builder disableAllEvilActions() {
+			this.enableEvilMidnight = false;
+			this.enableEvilDay5 = false;
+			this.enableEvilBoundaryMillis = false;
+			this.enableEvilColdReload = false;
+			this.enableEvilRelogin = false;
+			this.enableEvilReplayLastProtocol = false;
 			return this;
 		}
 

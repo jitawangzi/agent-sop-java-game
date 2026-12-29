@@ -173,7 +173,7 @@ public final class ActorEvictionCollisionHarness {
 	}
 
 	public EvictionCollisionResult runEvictionInFlightCollision(
-			DeterministicEventScheduler scheduler,
+			SimEventScheduler scheduler,
 			long playerId,
 			long initialGold,
 			long inFlightDelta,
@@ -231,7 +231,7 @@ public final class ActorEvictionCollisionHarness {
 	}
 
 	public EvictionCollisionResult runPureOfflineEvictionInFlightCollision(
-			DeterministicEventScheduler scheduler,
+			SimEventScheduler scheduler,
 			long playerId,
 			long initialGold,
 			long inFlightDelta,
