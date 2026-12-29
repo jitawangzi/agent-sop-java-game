@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0",
+  "feature": "TODO_AUDIT_FEATURE",
+  "auditorRole": "NUMERICAL_ASSET",
+  "auditorModel": "TODO_AUDIT_HETEROGENEOUS_MODEL",
+  "implementerModel": "TODO_AUDIT_IMPLEMENTER_MODEL",
+  "commitOrSnapshot": "TODO_AUDIT_COMMIT_OR_SNAPSHOT",
+  "checks": [
+    {
+      "protocol": "TODO_ProtocolRequest",
+      "checkPoint": "扣费数量非负校验与乘法溢出防护",
+      "file": "game/src/main/java/com/example/game/module/TODO/TODOHandler.java",
+      "line": 1,
+      "symbol": "TODO_methodName",
+      "verdict": "OK"
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-01",
+      "severity": "HIGH",
+      "file": "game/src/main/java/com/example/game/module/TODO/TODOHandler.java",
+      "line": 1,
+      "summary": "TODO_AUDIT_FINDING_SUMMARY",
+      "proofStatus": "UNPROVEN_OBSERVATION",
+      "reproTest": ""
+    }
+  ]
+}

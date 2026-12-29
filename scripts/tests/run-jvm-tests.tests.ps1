@@ -123,10 +123,23 @@ try {
         'rules/architecture-principles.md',
         'rules/defect-catalog.md',
         'skills/dual-track-acceptance/SKILL.md',
+        'skills/spec-grill/SKILL.md',
+        'skills/proof-carrying-audit/SKILL.md',
+        'skills/exploit-red-teamer/SKILL.md',
+        'skills/clean-room-test-generator/SKILL.md',
+        'skills/stateful-pbt-tester/SKILL.md',
         'scripts/jvm-test-evidence.ps1',
         'scripts/run-jvm-tests.ps1',
         'scripts/doctor-stack.ps1',
-        'scripts/init-host.ps1'
+        'scripts/init-host.ps1',
+        'scripts/check-design-contract.ps1',
+        'scripts/check-quint-spec.ps1',
+        'scripts/run-exploit-gate.ps1',
+        'scripts/run-t4-zero-bug-gate.ps1',
+        'scripts/run-nightly-fuzzing.ps1',
+        'templates/design-contract-starter.md',
+        'templates/audit-evidence-card.template.json',
+        'templates/host-semantics.template.json'
     )
     foreach ($rel in $requiredRepoFiles) {
         Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot $rel) -PathType Leaf) "Repo asset exists: $rel"
@@ -148,7 +161,7 @@ try {
     )
 
     $allRepoFiles = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Force |
-        Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
+        Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and $_.FullName -notmatch '[\\/]zero-bug-game-kit[\\/]target[\\/]' })
 
     $leakHits = [System.Collections.Generic.List[string]]::new()
     $bomHits = [System.Collections.Generic.List[string]]::new()
@@ -1249,6 +1262,10 @@ exit 0
             Assert-True ($rBase.ExitCode -eq 0) "L1 check-workspace-base.ps1 passes on $($pair.Name) host scaffold" $rBase.Output
         }
     }
+    # 6e. L2 零缺陷门禁与夜间万级种子模糊编排脚本自测
+    $zeroBugGatesTest = Join-Path $PSScriptRoot 'zero-bug-gates.tests.ps1'
+    $rZeroBugGates = Invoke-PwshScript -ScriptPath $zeroBugGatesTest
+    Assert-True ($rZeroBugGates.ExitCode -eq 0 -and $rZeroBugGates.Output -match 'L2_ZERO_BUG_GATES_TESTS_PASS') 'L2 zero-bug gate & nightly fuzzing self-tests pass' $rZeroBugGates.Output
 } finally {
     if (Test-Path -LiteralPath $tempRoot) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -3,8 +3,8 @@
   "name": "agent-sop-java-game",
   "displayName": "Java Game Server Stack Pack (.ai-stack)",
   "targetStack": "java-game-server",
-  "version": "1.0.0",
-  "description": "Reusable Layer 2 engineering rules, dual-track acceptance methodology, JVM test execution gates, toolchain diagnostics, and host workspace scaffolding for Java game server projects.",
+  "version": "2.0.0",
+  "description": "Reusable Layer 2 engineering rules, zero-bug quality skills (spec-grill, proof-carrying-audit, exploit-red-teamer, clean-room-test-generator, stateful-pbt-tester, dual-track-acceptance), parameterized gate & nightly fuzzing scripts, and zero-bug-game-kit Maven library for Java game server projects.",
   "requiredSopFeatures": [
     "three-layer-policy-merge",
     "stack-overlay-projections",
@@ -18,6 +18,11 @@
     "initHost": "scripts/init-host.ps1",
     "testRunner": "scripts/run-jvm-tests.ps1",
     "testEvidence": "scripts/jvm-test-evidence.ps1",
+    "checkDesignContract": "scripts/check-design-contract.ps1",
+    "checkQuintSpec": "scripts/check-quint-spec.ps1",
+    "exploitGate": "scripts/run-exploit-gate.ps1",
+    "t4ZeroBugGate": "scripts/run-t4-zero-bug-gate.ps1",
+    "nightlyFuzzing": "scripts/run-nightly-fuzzing.ps1",
     "selfTests": "scripts/tests/run-jvm-tests.tests.ps1"
   },
   "rules": [
@@ -26,9 +31,17 @@
     "rules/defect-catalog.md"
   ],
   "skills": [
-    "skills/dual-track-acceptance/SKILL.md"
+    "skills/dual-track-acceptance/SKILL.md",
+    "skills/spec-grill/SKILL.md",
+    "skills/proof-carrying-audit/SKILL.md",
+    "skills/exploit-red-teamer/SKILL.md",
+    "skills/clean-room-test-generator/SKILL.md",
+    "skills/stateful-pbt-tester/SKILL.md"
   ],
   "templates": {
-    "aiWorkspace": "templates/ai-workspace"
+    "aiWorkspace": "templates/ai-workspace",
+    "designContract": "templates/design-contract-starter.md",
+    "auditEvidenceCard": "templates/audit-evidence-card.template.json",
+    "hostSemantics": "templates/host-semantics.template.json"
   }
 }

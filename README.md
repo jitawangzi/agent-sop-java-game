@@ -25,18 +25,32 @@ agent-sop-java-game/
 │   ├── architecture-principles.md         # 七段请求链路、条件/状态/展示分离、串行队列与跨服边界
 │   └── defect-catalog.md                  # 17 项游戏服已知缺陷模式库、伪代码正反例与严重度分级
 ├── skills/
-│   └── dual-track-acceptance/
-│       └── SKILL.md                       # 框架无关双轨验收（CONTRACT + MATRIX_SCAN）方法论
+│   ├── dual-track-acceptance/SKILL.md     # 框架无关双轨验收（CONTRACT + MATRIX_SCAN）方法论
+│   ├── spec-grill/SKILL.md                # 审批前 10 大边界反诘消歧（GRILL-01..GRILL-10）
+│   ├── proof-carrying-audit/SKILL.md      # 游戏服三路正交窄域猎手 + 反证审计（L1 通用框架特化）
+│   ├── exploit-red-teamer/SKILL.md        # 黑帽红队八大攻击向量（EXP-01..EXP-08）与零作弊 PoC
+│   ├── clean-room-test-generator/SKILL.md # 双盲洁净室契约测试 + JDK 25 内存热变异门禁
+│   └── stateful-pbt-tester/SKILL.md       # 状态型 PBT + 极简影子模型 + Swarm + ddmin Shrink
 ├── scripts/
 │   ├── jvm-test-evidence.ps1              # JUnit XML 报告防假绿核验库（零执行/过期/跳过/清单校验）
 │   ├── run-jvm-tests.ps1                  # 单/多模块 Maven & Gradle 通用测试执行入口
+│   ├── check-design-contract.ps1          # 三表设计契约（STM-*/INV-*/PFS-* + 靶点校验）门禁
+│   ├── check-quint-spec.ps1               # 可选 Quint / TLA+ 形式化规约门禁
+│   ├── run-exploit-gate.ps1               # 红队攻防门禁执行器
+│   ├── run-t4-zero-bug-gate.ps1           # T4 零缺陷综合总编排门禁
+│   ├── run-nightly-fuzzing.ps1            # 夜间 10,000+ 种子持续混沌 Fuzz 编排与失败回放器
 │   ├── doctor-stack.ps1                   # JDK 版本匹配与 Maven/Gradle 可用性诊断
 │   ├── init-host.ps1                      # 第 3 层最小宿主骨架初始化（支持 Team / Solo 模式）
 │   └── tests/
-│       └── run-jvm-tests.tests.ps1        # 全仓自动化自测套件
-└── templates/
-    └── ai-workspace/
-        └── context/                       # init-host.ps1 使用的 L3 宿主上下文模板
+│       ├── run-jvm-tests.tests.ps1        # 全仓自动化自测套件
+│       └── zero-bug-gates.tests.ps1       # 零缺陷门禁与夜间 Fuzz 脚本测试套件
+├── templates/
+│   ├── design-contract-starter.md         # 三表设计契约标准模板
+│   ├── audit-evidence-card.template.json  # 三路正交猎手审计证据卡模板
+│   ├── host-semantics.template.json       # 宿主字节码语义声明（DomainBytecodeSemantics）模板
+│   └── ai-workspace/
+│       └── context/                       # init-host.ps1 使用的 L3 宿主上下文模板
+└── zero-bug-game-kit/                     # 零宿主耦合 JDK 25 可复用质量平台 Maven 组件（io.agentsop:zero-bug-game-kit）
 ```
 
 ## 快速接入宿主项目

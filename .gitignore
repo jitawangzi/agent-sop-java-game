@@ -10,3 +10,6 @@ desktop.ini
 .runtime/
 *.tmp
 *.log
+
+# Maven build outputs for zero-bug-game-kit
+zero-bug-game-kit/target/

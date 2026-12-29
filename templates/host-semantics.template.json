@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "1.0",
+  "hostProject": "TODO_HOST_GAME_SERVER",
+  "scanModules": [
+    "core",
+    "game"
+  ],
+  "exemptAnnotationDescriptor": "Lcom/example/game/guard/QualityGuardExempt;",
+  "playerModuleBaseInternalName": "com/example/game/core/BasePlayerModule",
+  "standaloneEntityInterfaceInternalNames": [
+    "com/example/game/db/StandaloneEntity"
+  ],
+  "handlerBaseInternalNames": [
+    "com/example/game/net/BaseProtocolHandler"
+  ],
+  "costDeductMethodMatchers": [
+    {
+      "ownerSuffix": "ResourceService",
+      "methodNames": ["deduct", "cost", "consume", "delResources"]
+    }
+  ],
+  "rewardGrantMethodMatchers": [
+    {
+      "ownerSuffix": "ResourceService",
+      "methodNames": ["grant", "addResources", "sendReward"]
+    }
+  ],
+  "guardFailMethodMatchers": [
+    {
+      "ownerSuffix": "Session",
+      "methodNames": ["fail", "sendError"]
+    }
+  ],
+  "persistenceAndResetMethodMatchers": [
+    {
+      "ownerSuffix": "Dao",
+      "methodNames": ["save", "insert", "update", "delete", "saveOrUpdate"]
+    },
+    {
+      "ownerSuffix": "Module",
+      "methodNames": ["resetDaily", "resetCycle", "markDirty"]
+    }
+  ],
+  "forbiddenClockCalls": [
+    {
+      "owner": "java/lang/System",
+      "methodNames": ["currentTimeMillis"]
+    },
+    {
+      "owner": "java/time/Instant",
+      "methodNames": ["now"]
+    },
+    {
+      "owner": "java/time/LocalDateTime",
+      "methodNames": ["now"]
+    }
+  ],
+  "forbiddenWildThreadCalls": [
+    {
+      "owner": "java/lang/Thread",
+      "methodNames": ["<init>", "startVirtualThread", "ofPlatform", "ofVirtual"]
+    },
+    {
+      "owner": "java/util/concurrent/Executors",
+      "methodNames": ["newFixedThreadPool", "newCachedThreadPool", "newSingleThreadExecutor", "newScheduledThreadPool", "newVirtualThreadPerTaskExecutor"]
+    }
+  ],
+  "allowedClockOwnerPackages": [
+    "com/example/game/util/ClockUtil"
+  ],
+  "allowedThreadOwnerPackages": [
+    "com/example/game/core/threading/"
+  ]
+}
