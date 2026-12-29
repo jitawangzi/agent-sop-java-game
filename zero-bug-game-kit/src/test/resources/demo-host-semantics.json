@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "1.0",
+  "hostProject": "blank-demo-game-server",
+  "scanModules": [
+    "demo"
+  ],
+  "exemptAnnotationDescriptor": "Lio/agentsop/zerobug/demo/BlankDemoGameServer$DemoGuardExempt;",
+  "playerModuleBaseInternalName": "io/agentsop/zerobug/demo/BlankDemoGameServer$DemoModuleBase",
+  "standaloneEntityInterfaceInternalNames": [
+    "io/agentsop/zerobug/demo/BlankDemoGameServer$DemoStandaloneEntity"
+  ],
+  "handlerBaseInternalNames": [
+    "io/agentsop/zerobug/demo/BlankDemoGameServer$DemoHandlerBase"
+  ],
+  "costDeductMethodMatchers": [
+    {
+      "ownerSuffix": "DemoResourceLedger",
+      "methodNames": ["deductGold"]
+    }
+  ],
+  "rewardGrantMethodMatchers": [
+    {
+      "ownerSuffix": "DemoResourceLedger",
+      "methodNames": ["grantItem"]
+    }
+  ],
+  "guardFailMethodMatchers": [],
+  "persistenceAndResetMethodMatchers": [
+    {
+      "ownerSuffix": "DemoResourceLedger",
+      "methodNames": ["markDirty"]
+    }
+  ],
+  "forbiddenClockCalls": [
+    {
+      "owner": "java/lang/System",
+      "methodNames": ["currentTimeMillis"]
+    },
+    {
+      "owner": "java/time/Instant",
+      "methodNames": ["now"]
+    }
+  ],
+  "forbiddenWildThreadCalls": [
+    {
+      "owner": "java/lang/Thread",
+      "methodNames": ["<init>", "startVirtualThread"]
+    }
+  ],
+  "allowedClockOwnerPackages": [
+    "io/agentsop/zerobug/demo/BlankDemoGameServer$AllowedClockHelper"
+  ],
+  "allowedThreadOwnerPackages": [
+    "io/agentsop/zerobug/demo/BlankDemoGameServer$AllowedThreadHelper"
+  ]
+}
