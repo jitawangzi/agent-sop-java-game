@@ -18,20 +18,30 @@ public interface StatefulActionFactory<S, M> {
 
 	final class WeightedEntry<S, M> {
 		private final String name;
+		private final ActionKind kind;
 		private final double weight;
 		private final StatefulActionFactory<S, M> factory;
 
 		public WeightedEntry(String name, double weight, StatefulActionFactory<S, M> factory) {
+			this(name, ActionKind.BUSINESS, weight, factory);
+		}
+
+		public WeightedEntry(String name, ActionKind kind, double weight, StatefulActionFactory<S, M> factory) {
 			if (!Double.isFinite(weight) || weight <= 0.0) {
 				throw new IllegalArgumentException("weight must be finite and > 0: " + weight);
 			}
 			this.name = Objects.requireNonNull(name, "name");
+			this.kind = Objects.requireNonNull(kind, "kind");
 			this.weight = weight;
 			this.factory = Objects.requireNonNull(factory, "factory");
 		}
 
 		public String getName() {
 			return name;
+		}
+
+		public ActionKind getKind() {
+			return kind;
 		}
 
 		public double getWeight() {
@@ -47,7 +57,15 @@ public interface StatefulActionFactory<S, M> {
 		private final List<WeightedEntry<S, M>> entries = new ArrayList<>();
 
 		public ActionRegistry<S, M> register(String name, double weight, StatefulActionFactory<S, M> factory) {
-			entries.add(new WeightedEntry<>(name, weight, factory));
+			return register(name, ActionKind.BUSINESS, weight, factory);
+		}
+
+		public ActionRegistry<S, M> registerBusiness(String name, double weight, StatefulActionFactory<S, M> factory) {
+			return register(name, ActionKind.BUSINESS, weight, factory);
+		}
+
+		public ActionRegistry<S, M> register(String name, ActionKind kind, double weight, StatefulActionFactory<S, M> factory) {
+			entries.add(new WeightedEntry<>(name, kind, weight, factory));
 			return this;
 		}
 
