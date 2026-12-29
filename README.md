@@ -27,7 +27,7 @@ agent-sop-java-game/
 ├── skills/
 │   ├── dual-track-acceptance/SKILL.md     # 框架无关双轨验收（CONTRACT + MATRIX_SCAN）方法论
 │   ├── spec-grill/SKILL.md                # 审批前 10 大边界反诘消歧（GRILL-01..GRILL-10）
-│   ├── proof-carrying-audit/SKILL.md      # 游戏服三路正交窄域猎手 + 反证审计（L1 通用框架特化）
+│   ├── game-proof-carrying-audit/SKILL.md # 游戏服三路正交窄域猎手 + 反证审计（L1 通用框架特化）
 │   ├── exploit-red-teamer/SKILL.md        # 黑帽红队八大攻击向量（EXP-01..EXP-08）与零作弊 PoC
 │   ├── clean-room-test-generator/SKILL.md # 双盲洁净室契约测试 + JDK 25 内存热变异门禁
 │   └── stateful-pbt-tester/SKILL.md       # 状态型 PBT + 极简影子模型 + Swarm + ddmin Shrink

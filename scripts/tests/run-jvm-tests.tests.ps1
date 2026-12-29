@@ -124,7 +124,7 @@ try {
         'rules/defect-catalog.md',
         'skills/dual-track-acceptance/SKILL.md',
         'skills/spec-grill/SKILL.md',
-        'skills/proof-carrying-audit/SKILL.md',
+        'skills/game-proof-carrying-audit/SKILL.md',
         'skills/exploit-red-teamer/SKILL.md',
         'skills/clean-room-test-generator/SKILL.md',
         'skills/stateful-pbt-tester/SKILL.md',

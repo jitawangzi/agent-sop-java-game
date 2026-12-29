@@ -4,7 +4,7 @@
   "displayName": "Java Game Server Stack Pack (.ai-stack)",
   "targetStack": "java-game-server",
   "version": "2.0.0",
-  "description": "Reusable Layer 2 engineering rules, zero-bug quality skills (spec-grill, proof-carrying-audit, exploit-red-teamer, clean-room-test-generator, stateful-pbt-tester, dual-track-acceptance), parameterized gate & nightly fuzzing scripts, and zero-bug-game-kit Maven library for Java game server projects.",
+  "description": "Reusable Layer 2 engineering rules, zero-bug quality skills (spec-grill, game-proof-carrying-audit, exploit-red-teamer, clean-room-test-generator, stateful-pbt-tester, dual-track-acceptance), parameterized gate & nightly fuzzing scripts, and zero-bug-game-kit Maven library for Java game server projects.",
   "requiredSopFeatures": [
     "three-layer-policy-merge",
     "stack-overlay-projections",
@@ -33,7 +33,7 @@
   "skills": [
     "skills/dual-track-acceptance/SKILL.md",
     "skills/spec-grill/SKILL.md",
-    "skills/proof-carrying-audit/SKILL.md",
+    "skills/game-proof-carrying-audit/SKILL.md",
     "skills/exploit-red-teamer/SKILL.md",
     "skills/clean-room-test-generator/SKILL.md",
     "skills/stateful-pbt-tester/SKILL.md"

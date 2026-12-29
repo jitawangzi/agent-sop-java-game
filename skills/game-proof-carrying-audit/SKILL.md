@@ -1,11 +1,11 @@
 ---
-name: proof-carrying-audit
+name: game-proof-carrying-audit
 description: Java 游戏服务端三路正交窄域猎手 + 异构模型盲审 + 反证式审计门禁（Proof-Carrying Audit）专家。拆分为数值与资产守恒（NUMERICAL_ASSET）、跨表归属与遗留切面（CROSS_TABLE_LEGACY）、异步窗口与视图同步（ASYNC_VIEW_SYNC）三路正交只读猎手独立盲审，强制填报真实源码行号与符号证据卡并经 L1 check-audit-evidence.ps1 硬校验防敷衍 PASS，且任何高危逻辑发现必须先经 RED 复现测试确认（CONFIRMED_RED）方可修改生产源码。
 ---
 
 # Proof-Carrying Audit Skill（Java 游戏服务端三路正交窄域盲审 · L2）
 
-> **层级定位**：本 Skill 为 **L2 Java 游戏服务端技术栈包（`.ai-stack/skills/proof-carrying-audit/SKILL.md`）**对 L1 通用 `proof-carrying-audit` 的领域细化，定义游戏服三路正交窄域猎手角色枚举并直接复用 L1 `.ai-sop/scripts/check-audit-evidence.ps1` 执行物理校验。
+> **层级定位**：本 Skill 为 **L2 Java 游戏服务端技术栈包（`.ai-stack/skills/game-proof-carrying-audit/SKILL.md`）**对 L1 通用 `proof-carrying-audit` 的领域细化，定义游戏服三路正交窄域猎手角色枚举并直接复用 L1 `.ai-sop/scripts/check-audit-evidence.ps1` 执行物理校验。
 
 ## 一、 游戏服三路正交窄域猎手角色枚举
 
