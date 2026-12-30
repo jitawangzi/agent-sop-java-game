@@ -5,6 +5,9 @@
   "auditorModel": "TODO_AUDIT_HETEROGENEOUS_MODEL",
   "implementerModel": "TODO_AUDIT_IMPLEMENTER_MODEL",
   "commitOrSnapshot": "TODO_AUDIT_COMMIT_OR_SNAPSHOT",
+  "contractSourcesRead": [
+    "TODO_AUDIT_SPEC_OR_PROTO_PATH"
+  ],
   "checks": [
     {
       "protocol": "TODO_ProtocolRequest",
@@ -21,6 +24,7 @@
       "severity": "HIGH",
       "file": "game/src/main/java/com/example/game/module/TODO/TODOHandler.java",
       "line": 1,
+      "basis": "TODO_AUDIT_SAFETY_OR_CONTRACT_BASIS",
       "summary": "TODO_AUDIT_FINDING_SUMMARY",
       "proofStatus": "UNPROVEN_OBSERVATION",
       "reproTest": ""
