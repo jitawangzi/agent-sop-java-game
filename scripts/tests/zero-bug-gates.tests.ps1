@@ -87,12 +87,16 @@ module DemoTransfer {
     $nfPlanOut = (& pwsh -NoProfile -File $nightlyFuzz -Suite all -StatefulTestClass DemoPbt -DstTestClass DemoDst -ExploitTestClass DemoExp -BaseSeed 1000 -TotalSeeds 10000 -BatchSize 2500 -SeedCorpusPath $corpusFile -PlanOnly 2>&1) | Out-String
     Assert-Check ($LASTEXITCODE -eq 0 -and $nfPlanOut -match 'NIGHTLY_FUZZ_PLAN_READY: suites=stateful-pbt,dst-gate,exploit-gate baseSeed=1000 totalSeeds=10000 batches=4 archivedSeeds=0') "Nightly fuzz plan should compute 4 batches for 10000 seeds: $nfPlanOut"
 
-    # 模拟第 2 批（seed=1100）失败并验证自动归档至 seed-corpus.json
+    # 模拟第 2 批（seed=1100）失败并验证自动归档至 seed-corpus.json（批跑须传 -Dstateful.pbt.masterSeed 而非 -Dstateful.pbt.seed 防 tries 坍缩为 1）
     $failOn1100Runner = Join-Path $tempRoot 'mock-fuzz-fail.ps1'
     $failRunnerCode = @'
 param([string]$Project='',[string]$Test='',[string]$ExpectedTestsFile='',[string[]]$ExtraArgs=@())
 $joined = $ExtraArgs -join ' '
-if ($joined -match '-Dstateful\.pbt\.seed=1100\b') {
+if ($joined -match '-Dstateful\.pbt\.seed=') {
+    Write-Error "BATCH_MUST_NOT_PASS_EXPLICIT_SINGLE_SEED:$joined"
+    exit 1
+}
+if ($joined -match '-Dstateful\.pbt\.masterSeed=1100\b') {
     Write-Error 'SIMULATED_FUZZ_BREACH_1100'
     exit 1
 }
@@ -106,14 +110,14 @@ exit 0
     $savedCorpus = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($corpusFile, [Text.Encoding]::UTF8))
     Assert-Check (@($savedCorpus.seeds).Count -eq 1 -and [long]$savedCorpus.seeds[0].seed -eq 1100L) "Archived corpus must contain exact failing seed 1100"
 
-    # 验证修复后（全部返回 0 的 runner）会优先重放归档种子 1100 并绿灯通过
+    # 验证修复后（全部返回 0 的 runner）会优先重放归档种子 1100 并绿灯通过（无 failingTrialSeed 时以 masterSeed + tries=100 重放）
     $replayLog = Join-Path $tempRoot 'replay.log'
     $okLogRunner = Join-Path $tempRoot 'mock-fuzz-ok-log.ps1'
     [IO.File]::WriteAllBytes($okLogRunner, $utf8NoBom.GetBytes("param([string]`$Project='',[string]`$Test='',[string]`$ExpectedTestsFile='',[string[]]`$ExtraArgs=@())`nAdd-Content -LiteralPath '$replayLog' -Value (`$ExtraArgs -join ' ')`nexit 0`n"))
     $nfPassOut = (& pwsh -NoProfile -File $nightlyFuzz -Suite stateful-pbt -StatefulTestClass DemoPbt -BaseSeed 2000 -TotalSeeds 200 -BatchSize 100 -SeedCorpusPath $corpusFile -RunnerScript $okLogRunner -SkipCompile 2>&1) | Out-String
     Assert-Check ($LASTEXITCODE -eq 0 -and $nfPassOut -match 'NIGHTLY_FUZZ_PASS: batches=3 totalSeeds=200 baseSeed=2000 archivedSeeds=1') "Nightly fuzz must replay 1 archived seed + 2 new batches: $nfPassOut"
     $replayLines = @(Get-Content -LiteralPath $replayLog)
-    Assert-Check ($replayLines.Count -eq 3 -and $replayLines[0] -match '-Dstateful\.pbt\.seed=1100\b' -and $replayLines[0] -match '-Dstateful\.pbt\.tries=100\b') "First execution must replay archived batch seed 1100 with archived tries=100 (not tries=1): $($replayLines -join '; ')"
+    Assert-Check ($replayLines.Count -eq 3 -and $replayLines[0] -match '-Dstateful\.pbt\.masterSeed=1100\b' -and $replayLines[0] -notmatch '-Dstateful\.pbt\.seed=' -and $replayLines[0] -match '-Dstateful\.pbt\.tries=100\b') "First execution must replay archived batch masterSeed 1100 with archived tries=100 (without single-seed clamp): $($replayLines -join '; ')"
 
     # 6. Round 2 上游回传回归（D5-HIGH-05/06/08/09 + D5-MED-04/05）：
     # 6.1 check-design-contract 剥离 HTML 注释、拦截未闭合围栏与空行断表孤立 PFS 行
@@ -205,6 +209,45 @@ exit 1
             $env:SERVER_RUN_MODE = $savedRunMode
         }
     }
+
+    # 7. Round 3 上游回传回归（D5-HIGH-04 / D5-MED-01 / D5-LOW-01）：
+    # 7.1 run-exploit-gate 同时传 -ContractPath + -TestClass + -HostRoot 时必须校验契约并保留 vectors/moduleIds
+    $expComboOut = (& pwsh -NoProfile -File $exploitGate -ContractPath $dstQuintContract -HostRoot $tempRoot -TestClass 'com.example.CustomExploitTest' -PlanOnly 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -eq 0 -and $expComboOut -match 'EXPLOIT_GATE_PLAN_READY: mode=TARGETED_CLASS tests=com\.example\.CustomExploitTest vectors=EXP-01,EXP-02,EXP-08') "run-exploit-gate with -ContractPath + -TestClass + -HostRoot must validate contract and keep vectors: $expComboOut"
+
+    # 7.2 run-t4-zero-bug-gate 仅含普通“每日重置”的 3 行 STM 契约也必须强制要求 pbt-target
+    $plainResetContract = Join-Path $tempRoot 'plain_reset_06.md'
+    $plainResetBody = @'
+# Plain Reset Contract
+<!-- mutation-target: {"targetClasses":["com.example.demo.DemoShopHandler"],"testClasses":["com.example.demo.DemoShopTest"],"minMutationScore":0.85,"enforceZeroCriticalSurvivors":true} -->
+
+| 编号 | 当前 | 协议 | 前置 | 目标 | 错误码 | 条款 |
+|---|---|---|---|---|---|---|
+| `STM-01` | INIT | Claim | 可领 | DONE | 0 | BR-01 |
+| `STM-02` | DONE | Claim | 已领 | DONE | 1001 | EX-01 |
+| `STM-03` | DONE | Claim | 每日重置后可再领 | DONE | 0 | BR-02 |
+
+| ID | 域 | 恒等式 | 入口 | 级别 |
+|---|---|---|---|---|
+| `INV-01` | 计数 | c <= 1 | assert | FATAL |
+
+| ID | 单元 | 模式 | 跨天 | 懒重置 | 故障恢复 | 客户端同步契约 | 冷读 |
+|---|---|---|---|---|---|---|---|
+| `PFS-01` | DemoMod | 主表快照 | 无 | 无 | 快照回滚 | `Response` | Codec |
+'@
+    [IO.File]::WriteAllBytes($plainResetContract, $utf8NoBom.GetBytes(($plainResetBody -replace "`r`n", "`n") + "`n"))
+    $plainResetOut = (& pwsh -NoProfile -File $t4Gate -ContractPath $plainResetContract -HostRoot $tempRoot -PlanOnly 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $plainResetOut -match 'T4_GATE_PBT_TARGET_REQUIRED_FOR_STATEFUL_CONTRACT') "3-row STM with plain '每日重置' must require pbt-target: $plainResetOut"
+
+    # 7.3 check-quint-spec 多文件 + 跨文件共享 -Invariants 列表必须放行，缺任一不变量须失败
+    $qntA = Join-Path $tempRoot 'multi_a.qnt'
+    $qntB = Join-Path $tempRoot 'multi_b.qnt'
+    [IO.File]::WriteAllBytes($qntA, $utf8NoBom.GetBytes("module MultiA {`n  var a: int`n  action init = a' = 1`n  action step = a' = a`n  val InvA = a >= 1`n}`n"))
+    [IO.File]::WriteAllBytes($qntB, $utf8NoBom.GetBytes("module MultiB {`n  var b: int`n  action init = b' = 2`n  action step = b' = b`n  val InvB = b >= 2`n}`n"))
+    $qMultiOk = (& pwsh -NoProfile -File $checkQuint -SpecPath "$qntA,$qntB" -Invariants 'InvA,InvB' 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -eq 0 -and $qMultiOk -match 'QUINT_CHECK_PASS.*files=2 invariants=2') "Multi-file Quint spec with disjoint invariants must pass: $qMultiOk"
+    $qMultiMiss = (& pwsh -NoProfile -File $checkQuint -SpecPath "$qntA,$qntB" -Invariants 'InvA,InvMissing' 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $qMultiMiss -match 'QUINT_MISSING_INVARIANT') "Multi-file Quint spec missing required invariant must fail: $qMultiMiss"
 
     Write-Output 'L2_ZERO_BUG_GATES_TESTS_PASS'
 } finally {

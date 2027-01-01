@@ -230,10 +230,10 @@ foreach ($ln in ($unFencedNoHtml -split "`r?`n")) {
 $stmText = $stmRows -join "`n"
 $pfsText = $pfsRows -join "`n"
 $hasStatefulPeriodicSignal = ($stmRows.Count -ge 3) -and (
-    ($stmText -match '(跨天|跨周期|跨周|跨月|日切|自愈重置|限购|上限|NewDay|NewDay5|周期|保底|通行证|刷新|冷却|计数|次/日|次/周)') -or
+    ($stmText -match '(跨天|跨周期|跨周|跨月|日切|重置|限购|上限|NewDay|NewDay5|周期|保底|通行证|刷新|冷却|计数|次/日|次/周)') -or
     ($pfsText -match '(00:00|05:00|NewDay|NewDay5|懒重置|周期自愈)')
 )
-$hasCrossOrAsyncLockSignal = ($pfsText -match '(跨服|分布式锁|CrossServer|CrossRpc|LockUtil|AsyncUtils|COMMITTED_BUT_TIMEOUT|RPC\s*超时|独立表异步|跨进程|RPC)')
+$hasCrossOrAsyncLockSignal = ($pfsText -match '(跨服|分布式锁|CrossServer|CrossRpc|DistributedLock|Async|Future|CompletableFuture|COMMITTED_BUT_TIMEOUT|RPC\s*超时|独立表异步|跨进程|RPC)')
 
 if ($hasStatefulPeriodicSignal -and $null -eq $pbtTarget) {
     throw "T4_GATE_PBT_TARGET_REQUIRED_FOR_STATEFUL_CONTRACT: Contract '$resolvedContractPath' declares multi-state periodic STM-* transitions ($($stmRows.Count) rows) without <!-- pbt-target: {...} -->"

@@ -222,18 +222,30 @@ try {
             $MaxSteps
         }
 
-        $replayExtra = @(
-            "-Dstateful.pbt.seed=$replaySeed",
-            "-Dpbt.seed=$replaySeed",
-            "-Ddst.replay.seed=$replaySeed",
-            "-Ddst.seed=$replaySeed",
-            "-Dexploit.gate.seed=$replaySeed",
-            "-Dstateful.pbt.tries=$replayTries",
-            "-Dstateful.pbt.maxSteps=$replayMaxSteps"
-        )
+        $replayExtra = if ($hasExactTrialSeed -or $replayTries -le 1) {
+            @(
+                "-Dstateful.pbt.seed=$replaySeed",
+                "-Dpbt.seed=$replaySeed",
+                "-Ddst.replay.seed=$replaySeed",
+                "-Ddst.seed=$replaySeed",
+                "-Dexploit.gate.seed=$replaySeed",
+                "-Dstateful.pbt.tries=1",
+                "-Dstateful.pbt.maxSteps=$replayMaxSteps"
+            )
+        } else {
+            @(
+                "-Dstateful.pbt.masterSeed=$replaySeed",
+                "-Dpbt.masterSeed=$replaySeed",
+                "-Ddst.baseSeed=$replaySeed",
+                "-Ddst.defaultSeeds=$replayTries",
+                "-Dexploit.gate.seed=$replaySeed",
+                "-Dstateful.pbt.tries=$replayTries",
+                "-Dstateful.pbt.maxSteps=$replayMaxSteps"
+            )
+        }
         $replayParams = @{ Test = $archClass; ExtraArgs = $replayExtra }
         if (-not [string]::IsNullOrWhiteSpace($Project)) { $replayParams['Project'] = $Project.Trim() }
-        Write-Host "[nightly-fuzz] 重放归档种子: suite=$archSuite class=$archClass seed=$replaySeed tries=$replayTries"
+        Write-Host "[nightly-fuzz] 重放归档种子: suite=$archSuite class=$archClass seed=$replaySeed tries=$replayTries exact=$hasExactTrialSeed"
         $global:LASTEXITCODE = 0
         $rc = 0
         try {
@@ -258,15 +270,27 @@ try {
             $triesForBatch = [Math]::Min($BatchSize, $remaining)
 
             foreach ($t in $targets) {
-                $batchExtra = @(
-                    "-Dstateful.pbt.seed=$batchSeed",
-                    "-Dpbt.seed=$batchSeed",
-                    "-Ddst.replay.seed=$batchSeed",
-                    "-Ddst.seed=$batchSeed",
-                    "-Dexploit.gate.seed=$batchSeed",
-                    "-Dstateful.pbt.tries=$triesForBatch",
-                    "-Dstateful.pbt.maxSteps=$MaxSteps"
-                )
+                $batchExtra = if ($triesForBatch -le 1) {
+                    @(
+                        "-Dstateful.pbt.seed=$batchSeed",
+                        "-Dpbt.seed=$batchSeed",
+                        "-Ddst.replay.seed=$batchSeed",
+                        "-Ddst.seed=$batchSeed",
+                        "-Dexploit.gate.seed=$batchSeed",
+                        "-Dstateful.pbt.tries=1",
+                        "-Dstateful.pbt.maxSteps=$MaxSteps"
+                    )
+                } else {
+                    @(
+                        "-Dstateful.pbt.masterSeed=$batchSeed",
+                        "-Dpbt.masterSeed=$batchSeed",
+                        "-Ddst.baseSeed=$batchSeed",
+                        "-Ddst.defaultSeeds=$triesForBatch",
+                        "-Dexploit.gate.seed=$batchSeed",
+                        "-Dstateful.pbt.tries=$triesForBatch",
+                        "-Dstateful.pbt.maxSteps=$MaxSteps"
+                    )
+                }
                 $invokeParams = @{ Test = $t.TestClass; ExtraArgs = $batchExtra }
                 if (-not [string]::IsNullOrWhiteSpace($Project)) { $invokeParams['Project'] = $Project.Trim() }
 

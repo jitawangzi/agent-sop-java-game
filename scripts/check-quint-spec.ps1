@@ -328,7 +328,7 @@ function Test-TrivialQuintInvariantExpr([string]$Expr) {
     return $false
 }
 
-function Assert-StaticQuintSpec([string]$FilePath, [string[]]$RequiredInvariants) {
+function Assert-StaticQuintSpecStructure([string]$FilePath) {
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
         throw "QUINT_SPEC_NOT_FOUND: $FilePath"
     }
@@ -358,7 +358,11 @@ function Assert-StaticQuintSpec([string]$FilePath, [string[]]$RequiredInvariants
         throw "QUINT_MISSING_STEP_ACTION: Missing 'action step' in $FilePath"
     }
 
-    $declaredVals = Extract-TopLevelQuintVals -Code $sanitized
+    return Extract-TopLevelQuintVals -Code $sanitized
+}
+
+function Assert-StaticQuintSpec([string]$FilePath, [string[]]$RequiredInvariants) {
+    $declaredVals = Assert-StaticQuintSpecStructure -FilePath $FilePath
 
     $invsToVerify = [System.Collections.Generic.List[string]]::new()
     if ($null -ne $RequiredInvariants -and $RequiredInvariants.Count -gt 0) {
@@ -494,9 +498,57 @@ if (-not $cliAvailable -and $RequireCli.IsPresent) {
 }
 
 $totalInvariantsChecked = 0
+$perFileDeclared = [ordered]@{}
 foreach ($file in $resolvedSpecs) {
-    # 无论 CLI 是否存在，静态结构与空壳不变量门禁始终执行，并返回实际待校验不变量名列表供 CLI 模式零跳过复用
-    $verifiedInvariants = @(Assert-StaticQuintSpec -FilePath $file -RequiredInvariants $effectiveInvariants.ToArray())
+    $perFileDeclared[$file] = Assert-StaticQuintSpecStructure -FilePath $file
+}
+
+$perFileInvariants = [ordered]@{}
+if ($effectiveInvariants.Count -gt 0) {
+    foreach ($file in $resolvedSpecs) {
+        $perFileInvariants[$file] = [System.Collections.Generic.List[string]]::new()
+    }
+    foreach ($invName in $effectiveInvariants) {
+        $matchedFiles = [System.Collections.Generic.List[string]]::new()
+        foreach ($file in $resolvedSpecs) {
+            $vals = $perFileDeclared[$file]
+            if ($vals.ContainsKey($invName)) {
+                $expr = $vals[$invName]
+                if (Test-TrivialQuintInvariantExpr -Expr $expr) {
+                    throw "QUINT_TRIVIAL_INVARIANT: Invariant '$invName' has trivial/stateless tautology expression '$expr' in $file"
+                }
+                if (-not $perFileInvariants[$file].Contains($invName)) {
+                    $perFileInvariants[$file].Add($invName)
+                }
+                $matchedFiles.Add($file)
+            }
+        }
+        if ($matchedFiles.Count -eq 0) {
+            throw "QUINT_MISSING_INVARIANT: Required top-level invariant '$invName' not found in any resolved spec file ($($resolvedSpecs -join ', '))"
+        }
+    }
+} else {
+    foreach ($file in $resolvedSpecs) {
+        $vals = $perFileDeclared[$file]
+        $list = [System.Collections.Generic.List[string]]::new()
+        foreach ($k in ($vals.Keys | Sort-Object)) {
+            if ($k -clike 'Inv*') {
+                $expr = $vals[$k]
+                if (Test-TrivialQuintInvariantExpr -Expr $expr) {
+                    throw "QUINT_TRIVIAL_INVARIANT: Invariant '$k' has trivial/stateless tautology expression '$expr' in $file"
+                }
+                $list.Add($k)
+            }
+        }
+        if ($list.Count -eq 0) {
+            throw "QUINT_MISSING_INVARIANT: No top-level 'val Inv* = ...' invariant declared in $file"
+        }
+        $perFileInvariants[$file] = $list
+    }
+}
+
+foreach ($file in $resolvedSpecs) {
+    $verifiedInvariants = @($perFileInvariants[$file])
     $totalInvariantsChecked += $verifiedInvariants.Count
 
     if ($cliAvailable) {

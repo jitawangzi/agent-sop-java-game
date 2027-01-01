@@ -231,23 +231,58 @@ function Assert-JvmTestEvidence {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($RequestedTestSelector)) {
+        $skippedCases = @($cases | Where-Object { $_.Skipped })
         foreach ($rawToken in ($RequestedTestSelector -split ',')) {
             $token = $rawToken.Trim()
             if ([string]::IsNullOrWhiteSpace($token)) { continue }
-            # 排除式或通配符/组合选择器交由总执行数与预期清单把关；支持 Class#m1+m2 多方法逐项精确校验。
-            if ($token.StartsWith('!') -or $token -match '[\*\?%]') { continue }
+            if ($token.StartsWith('!')) { continue }
+            if ($token -match '[\*\?%]') {
+                $wildClass = $token
+                $wildMethod = ''
+                if ($token.Contains('#')) {
+                    $wParts = $token -split '#', 2
+                    $wildClass = $wParts[0].Trim()
+                    $wildMethod = $wParts[1].Trim()
+                }
+                $toWildRegex = {
+                    param([string]$pat)
+                    $esc = [regex]::Escape($pat)
+                    $esc = $esc -replace '\\\*', '.*' -replace '\\\?', '.' -replace '%', '.*'
+                    return '^' + $esc + '$'
+                }
+                $classRx = & $toWildRegex $wildClass
+                $methodRx = if ([string]::IsNullOrWhiteSpace($wildMethod)) { '' } else { & $toWildRegex $wildMethod }
+                $matchCase = {
+                    param($c)
+                    $cls = [string]$c.Class
+                    $simpleCls = if ($cls.Contains('.')) { $cls.Substring($cls.LastIndexOf('.') + 1) } else { $cls }
+                    $clsOk = ($cls -cmatch $classRx) -or ($simpleCls -cmatch $classRx)
+                    if (-not $clsOk) { return $false }
+                    if ([string]::IsNullOrWhiteSpace($methodRx)) { return $true }
+                    $mName = [string]$c.Name
+                    $baseM = ($mName -replace '(\(.*|\[\d+\].*)$', '')
+                    return ($mName -cmatch $methodRx) -or ($baseM -cmatch $methodRx)
+                }
+                $wildExec = @($executedCases | Where-Object { & $matchCase $_ })
+                if ($wildExec.Count -eq 0) {
+                    throw "JAVA_TESTS_NOT_EXECUTED: 通配符测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
+                }
+                if ($skippedCases.Count -gt 0 -and (@($skippedCases | Where-Object { & $matchCase $_ }).Count -gt 0)) {
+                    throw "JAVA_TESTS_SKIPPED: 通配符测试选择器 '$token' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
+                }
+                continue
+            }
             if ($token.Contains('#') -and $token.Contains('+')) {
                 $parts = $token -split '#', 2
                 $classPart = $parts[0].Trim()
                 $methodSpec = $parts[1].Trim()
                 foreach ($methodToken in ($methodSpec -split '\+')) {
                     $m = $methodToken.Trim()
-                    if ([string]::IsNullOrWhiteSpace($m) -or $m -match '[\*\?%]') { continue }
+                    if ([string]::IsNullOrWhiteSpace($m) -or $m.StartsWith('!') -or $m -match '[\*\?%]') { continue }
                     $expanded = "$classPart#$m"
                     if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $expanded)) {
                         throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$expanded' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
                     }
-                    $skippedCases = @($cases | Where-Object { $_.Skipped })
                     if ($skippedCases.Count -gt 0 -and (Test-JvmSelectorTokenMatched -ExecutedCases $skippedCases -Token $expanded)) {
                         throw "JAVA_TESTS_SKIPPED: 测试选择器 '$expanded' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
                     }
@@ -258,7 +293,6 @@ function Assert-JvmTestEvidence {
             if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $token)) {
                 throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
             }
-            $skippedCases = @($cases | Where-Object { $_.Skipped })
             if ($skippedCases.Count -gt 0 -and (Test-JvmSelectorTokenMatched -ExecutedCases $skippedCases -Token $token)) {
                 throw "JAVA_TESTS_SKIPPED: 测试选择器 '$token' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
             }

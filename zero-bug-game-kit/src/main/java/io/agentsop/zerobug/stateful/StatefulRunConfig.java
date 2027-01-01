@@ -9,6 +9,7 @@ import java.time.ZoneId;
 public final class StatefulRunConfig {
 
 	public static final String PROP_SEED = "stateful.pbt.seed";
+	public static final String PROP_MASTER_SEED = "stateful.pbt.masterSeed";
 	public static final String PROP_TRIES = "stateful.pbt.tries";
 	public static final String PROP_MAX_STEPS = "stateful.pbt.maxSteps";
 	public static final String PROP_MAX_SHRINK = "stateful.pbt.maxShrinkAttempts";
@@ -43,9 +44,14 @@ public final class StatefulRunConfig {
 		int effMinSteps = b.minSteps;
 		int effMaxSteps = b.maxSteps;
 		int effMaxShrink = b.maxShrinkAttempts;
+		long effMasterSeed = b.masterSeed;
 		Long effExplicitSeed = b.explicitTrialSeed;
 
 		if (b.honorSystemPropertyOverrides) {
+			Long sysMasterSeed = parseLongProp(PROP_MASTER_SEED);
+			if (sysMasterSeed != null) {
+				effMasterSeed = sysMasterSeed;
+			}
 			Long sysSeed = parseLongProp(PROP_SEED);
 			if (sysSeed != null) {
 				effExplicitSeed = sysSeed;
@@ -93,7 +99,7 @@ public final class StatefulRunConfig {
 		this.tries = effExplicitSeed != null ? 1 : effTries;
 		this.minSteps = effMinSteps;
 		this.maxSteps = effMaxSteps;
-		this.masterSeed = b.masterSeed;
+		this.masterSeed = effMasterSeed;
 		this.explicitTrialSeed = effExplicitSeed;
 		this.maxShrinkAttempts = effMaxShrink;
 		this.verifyStateParityEveryStep = b.verifyStateParityEveryStep;

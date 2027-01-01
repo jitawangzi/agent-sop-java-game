@@ -157,7 +157,13 @@ try {
         ('ModuleAcceptance' + 'Engine'),
         ('gm-' + 'console'),
         ('180' + '80'),
-        ('dual-agent' + '-studio')
+        ('dual-agent' + '-studio'),
+        ('Player' + 'AllInfo'),
+        ('Player' + 'LoginResponse'),
+        ('Async' + 'Utils')
+    )
+    $forbiddenWordTokens = @(
+        ('Lock' + 'Util')
     )
 
     $allRepoFiles = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Force |
@@ -178,6 +184,11 @@ try {
         foreach ($tok in $forbiddenTokens) {
             if ($text.IndexOf($tok, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
                 $leakHits.Add("$rel -> $tok")
+            }
+        }
+        foreach ($wtok in $forbiddenWordTokens) {
+            if ($text -cmatch ('(?<![A-Za-z0-9_])' + [regex]::Escape($wtok) + '(?![A-Za-z0-9_])')) {
+                $leakHits.Add("$rel -> $wtok")
             }
         }
 
@@ -312,6 +323,9 @@ try {
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -ExpectedTests @('example.Target#required') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects skipped expected method'
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects partially skipped class-level expected target (D5-HIGH-04)'
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -RequestedTestSelector 'example.Target' } 'JAVA_TESTS_SKIPPED' 'jvm-test-evidence rejects partially skipped class-level -Test selector (D5-HIGH-04)'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -RequestedTestSelector '*Target' } 'JAVA_TESTS_SKIPPED' 'jvm-test-evidence rejects partially skipped wildcard -Test selector (D5-MED-03)'
+    $evExclMethod = Assert-JvmTestEvidence -ReportFiles @($goodXml) -RequestedTestSelector 'example.Target#other+!required'
+    Assert-True ($evExclMethod.Executed -eq 2) 'jvm-test-evidence accepts Surefire method-exclusion syntax Class#m1+!m2 (D5-MED-03)'
 
     $allSkippedXml = Write-XmlFixture '<testsuite tests="1" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required"><skipped/></testcase></testsuite>'
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($allSkippedXml, $otherXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects all-skipped expected class'

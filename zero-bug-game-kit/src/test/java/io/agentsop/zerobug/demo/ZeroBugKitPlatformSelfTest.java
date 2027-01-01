@@ -30,6 +30,7 @@ import io.agentsop.zerobug.dst.ExhaustiveFaultCampaign;
 import io.agentsop.zerobug.dst.SnapshotCompatVerifier;
 import io.agentsop.zerobug.exploit.ExploitBreachReport;
 import io.agentsop.zerobug.exploit.ExploitInvariantPredicate;
+import io.agentsop.zerobug.exploit.ExploitLedgerSnapshot;
 import io.agentsop.zerobug.exploit.ProtocolExploitFuzzer;
 import io.agentsop.zerobug.mutation.InJvmMutationEngine;
 import io.agentsop.zerobug.mutation.MutationGateConfig;
@@ -665,6 +666,118 @@ public class ZeroBugKitPlatformSelfTest {
 		@Override
 		public void applyToModelAndVerifyOutcome(DemoShadowModel model, ActionOutcome sutOutcome) {
 			model.dailyBuyCount = 0;
+		}
+	}
+
+	@Test
+	void testRound3StatefulMasterSeedDoesNotClampTriesAndExploitFuzzerFixes() {
+		// 1. D5-CRIT-01: stateful.pbt.masterSeed sets masterSeed without clamping tries to 1
+		String prevMaster = System.getProperty(StatefulRunConfig.PROP_MASTER_SEED);
+		String prevSeed = System.getProperty(StatefulRunConfig.PROP_SEED);
+		String prevTries = System.getProperty(StatefulRunConfig.PROP_TRIES);
+		try {
+			System.clearProperty(StatefulRunConfig.PROP_SEED);
+			System.setProperty(StatefulRunConfig.PROP_MASTER_SEED, "7777");
+			System.setProperty(StatefulRunConfig.PROP_TRIES, "25");
+			StatefulRunConfig cfg = StatefulRunConfig.builder().tries(5).masterSeed(1L).build();
+			Assertions.assertEquals(7777L, cfg.getMasterSeed());
+			Assertions.assertNull(cfg.getExplicitTrialSeed());
+			Assertions.assertEquals(25, cfg.getTries());
+
+			System.setProperty(StatefulRunConfig.PROP_SEED, "9999");
+			StatefulRunConfig exactCfg = StatefulRunConfig.builder().tries(25).build();
+			Assertions.assertEquals(9999L, exactCfg.getExplicitTrialSeed());
+			Assertions.assertEquals(1, exactCfg.getTries());
+		} finally {
+			restoreProp(StatefulRunConfig.PROP_MASTER_SEED, prevMaster);
+			restoreProp(StatefulRunConfig.PROP_SEED, prevSeed);
+			restoreProp(StatefulRunConfig.PROP_TRIES, prevTries);
+		}
+
+		// 2. D3-HIGH-01: power-of-2 positive-wrap (+64) must breach noFreeGainOrNegativeCost & noFreeGainOrUnderpricedPurchase
+		ExploitLedgerSnapshot before = new ExploitLedgerSnapshot(Map.of("gold", 10_000L, "gem", 0L), Map.of(), 0L);
+		ExploitLedgerSnapshot afterWrap = new ExploitLedgerSnapshot(Map.of("gold", 9_936L, "gem", 671_088_650L), Map.of(), 0L);
+		ExploitInvariantPredicate.ExploitObservation wrapObs = new ExploitInvariantPredicate.ExploitObservation(
+				io.agentsop.zerobug.exploit.ExploitVector.EXP_01,
+				List.of(new ProtocolDispatchResult(BlankDemoGameServer.MSG_BUY, 0, null, List.of())),
+				before,
+				afterWrap,
+				afterWrap.deltaFrom(before),
+				67_108_865L);
+		Assertions.assertTrue(
+				ExploitInvariantPredicate.noFreeGainOrNegativeCost("gold", "gem", 64L).evaluate(wrapObs).isPresent(),
+				"32-bit power-of-2 positive wrap paying 64 for 67,108,865 units must breach noFreeGainOrNegativeCost");
+		Assertions.assertTrue(
+				ExploitInvariantPredicate.noFreeGainOrUnderpricedPurchase("gold", "gem", 64L, 10L).evaluate(wrapObs).isPresent(),
+				"32-bit power-of-2 positive wrap must breach noFreeGainOrUnderpricedPurchase");
+
+		// 3. D3-MEDIUM-01: mailOverflowDelta must be caught by noPositiveGainWhenAllRejected & boundedSuccessAndReward
+		ExploitLedgerSnapshot afterMailOnly = new ExploitLedgerSnapshot(Map.of("gold", 10_000L, "gem", 0L), Map.of(), 5L);
+		ExploitInvariantPredicate.ExploitObservation rejectedMailObs = new ExploitInvariantPredicate.ExploitObservation(
+				io.agentsop.zerobug.exploit.ExploitVector.EXP_02,
+				List.of(new ProtocolDispatchResult(BlankDemoGameServer.MSG_BUY, 1001, null, List.of())),
+				before,
+				afterMailOnly,
+				afterMailOnly.deltaFrom(before));
+		Assertions.assertTrue(
+				ExploitInvariantPredicate.noPositiveGainWhenAllRejected().evaluate(rejectedMailObs).isPresent(),
+				"Rejected request with positive mailOverflowDelta must fail noPositiveGainWhenAllRejected");
+
+		ExploitLedgerSnapshot afterCapMail = new ExploitLedgerSnapshot(Map.of("gold", 9_900L, "gem", 10L), Map.of(), 20L);
+		ExploitInvariantPredicate.ExploitObservation capMailObs = new ExploitInvariantPredicate.ExploitObservation(
+				io.agentsop.zerobug.exploit.ExploitVector.EXP_02,
+				List.of(new ProtocolDispatchResult(BlankDemoGameServer.MSG_BUY, 0, null, List.of())),
+				before,
+				afterCapMail,
+				afterCapMail.deltaFrom(before));
+		Assertions.assertTrue(
+				ExploitInvariantPredicate.boundedSuccessAndReward(1, "gem", 10L).evaluate(capMailObs).isPresent(),
+				"balanceDelta(10)+mailOverflow(20)=30 > 10 must breach boundedSuccessAndReward");
+
+		// 4. D3-MEDIUM-06: EXP-08 no-oracle structural diff handles record containing arrays without false-positive
+		record ArrayView(int[] counts) {
+		}
+		io.agentsop.zerobug.spi.ProtocolAndViewSpi<ArrayView> arraySpi = new io.agentsop.zerobug.spi.ProtocolAndViewSpi<>() {
+			@Override
+			public ProtocolDispatchResult sendProtocol(long entityId, int msgId, com.google.protobuf.Message request) {
+				return new ProtocolDispatchResult(msgId, 0, null, List.of());
+			}
+
+			@Override
+			public List<ProtocolDispatchResult> sendProtocolConcurrent(long entityId, int msgId, com.google.protobuf.Message request, int concurrency) {
+				return List.of();
+			}
+
+			@Override
+			public ArrayView captureReloginFullView(long entityId) {
+				return new ArrayView(new int[] { 1, 2, 3 });
+			}
+
+			@Override
+			public ArrayView coldReloadAndCaptureFullView(long entityId) {
+				return new ArrayView(new int[] { 1, 2, 3 });
+			}
+
+			@Override
+			public void assertEntityInvariants(long entityId) {
+			}
+		};
+		ProtocolExploitFuzzer<ArrayView> arrayFuzzer = new ProtocolExploitFuzzer<>(
+				arraySpi,
+				new BlankDemoGameServer(),
+				null,
+				() -> before,
+				true);
+		Assertions.assertTrue(
+				arrayFuzzer.attackPostWriteColdReloadReconcile(1L, "arrayView", BlankDemoGameServer.MSG_BUY, BlankDemoGameServer.buildBuyReq(1, 101, 1)).isEmpty(),
+				"Structurally equal array records must not produce false-positive EXP-08 mismatch");
+	}
+
+	private static void restoreProp(String key, String value) {
+		if (value == null) {
+			System.clearProperty(key);
+		} else {
+			System.setProperty(key, value);
 		}
 	}
 }

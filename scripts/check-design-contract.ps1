@@ -19,7 +19,8 @@ param(
     [string]$HostRoot = '',
     [switch]$StrictStructuredTables,
     [switch]$RequireClientSyncContract,
-    [switch]$RequireSpecGrill
+    [switch]$RequireSpecGrill,
+    [switch]$RequireAtLeastOne
 )
 
 $ErrorActionPreference = 'Stop'
@@ -235,8 +236,8 @@ function Assert-ValidPfsClientSyncContract([System.Collections.Generic.List[stri
                             $syncCell -match 'TODO_CONTRACT_') {
                             throw "INVALID_PFS_CLIENT_SYNC_CELL: Row '$pfsId' has empty or placeholder client sync contract '$syncCell' in $FilePath"
                         }
-                        if ($syncCell -notmatch '(PlayerAllInfo|PlayerLoginResponse|LoginResponse|全量|Response|Push|无前端视图)') {
-                            throw "INVALID_PFS_CLIENT_SYNC_CELL: Row '$pfsId' client sync contract '$syncCell' must specify explicit sync mode (PlayerAllInfo/全量/Response/Push/无前端视图) in $FilePath"
+                        if ($syncCell -notmatch '(LoginResponse|FullSync|全量|Response|Push|无前端视图)') {
+                            throw "INVALID_PFS_CLIENT_SYNC_CELL: Row '$pfsId' client sync contract '$syncCell' must specify explicit sync mode (LoginResponse/FullSync/全量/Response/Push/无前端视图) in $FilePath"
                         }
                     }
                 } elseif ($MustRequireSyncColumn) {
@@ -594,6 +595,9 @@ if (-not [string]::IsNullOrWhiteSpace($ContractPath)) {
         foreach ($f in (Get-ChildItem -LiteralPath $featuresRoot -Recurse -File -Filter '06_design_contract.md' -ErrorAction SilentlyContinue)) {
             $targets.Add($f.FullName)
         }
+    }
+    if ($RequireAtLeastOne.IsPresent -and $targets.Count -eq 0) {
+        throw "DESIGN_CONTRACT_NONE_FOUND: No 06_design_contract.md found under '$featuresRoot'"
     }
 }
 
