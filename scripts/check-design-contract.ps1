@@ -62,7 +62,14 @@ function Strip-MarkdownFencesOnly([string]$Text) {
             }
         }
     }
+    if ($inFence) {
+        throw "DESIGN_CONTRACT_UNCLOSED_MARKDOWN_FENCE: Unclosed Markdown code fence detected in design contract"
+    }
     return $cleanLines
+}
+
+function Strip-HtmlComments([string]$Text) {
+    return [regex]::Replace($Text, '(?s)<!--.*?-->', '')
 }
 
 function Strip-MarkdownCodeBlocksAndSpans([string]$Text) {
@@ -135,7 +142,7 @@ function Split-MarkdownTableRow([string]$Line) {
 }
 
 function Test-MarkdownSeparatorRow([string]$Line) {
-    return ($Line -match '^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$')
+    return ($Line -match '^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$')
 }
 
 function Test-JavaClassName([string]$Name) {
@@ -172,6 +179,13 @@ function Test-NonNegativeInt([object]$Value) {
 function Assert-ValidPfsClientSyncContract([System.Collections.Generic.List[string]]$UnfencedLines, [string]$FilePath, [bool]$MustRequireSyncColumn) {
     $foundPfsTable = $false
     $foundSyncColumn = $false
+    $totalPfsRows = 0
+    foreach ($scanLine in $UnfencedLines) {
+        if ($scanLine -match '^\s*\|\s*(?:[*_~`]+\s*)?PFS-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
+            $totalPfsRows++
+        }
+    }
+    $validatedPfsRows = 0
     $idx = 0
 
     while ($idx -lt $UnfencedLines.Count) {
@@ -209,6 +223,7 @@ function Assert-ValidPfsClientSyncContract([System.Collections.Generic.List[stri
                 if ($syncColIdx -ge 0) {
                     $foundSyncColumn = $true
                     foreach ($pfsRow in $pfsRows) {
+                        $validatedPfsRows++
                         $cells = Split-MarkdownTableRow $pfsRow
                         $pfsId = if ($cells.Count -gt 0) { ($cells[0] -replace '[*_~`]', '').Trim() } else { 'PFS-?' }
                         if ($syncColIdx -ge $cells.Count) {
@@ -235,6 +250,9 @@ function Assert-ValidPfsClientSyncContract([System.Collections.Generic.List[stri
         $idx++
     }
 
+    if (($MustRequireSyncColumn -or $foundSyncColumn) -and ($validatedPfsRows -lt $totalPfsRows)) {
+        throw "INVALID_PFS_CLIENT_SYNC_CELL: Found $($totalPfsRows - $validatedPfsRows) orphan PFS-* row(s) detached from a valid header+separator table (e.g. split by blank lines) in $FilePath"
+    }
     if ($MustRequireSyncColumn -and (-not $foundPfsTable -or -not $foundSyncColumn)) {
         throw "MISSING_PFS_CLIENT_SYNC_COLUMN: Structured contract must include a PFS-* table with a valid '客户端同步契约' column in $FilePath"
     }
@@ -532,20 +550,25 @@ function Assert-ValidDesignContract([string]$FilePath, [bool]$RequireTables, [bo
     $clientSyncVerified = $false
 
     if ($effectiveStrict) {
+        $unFencedNoHtmlText = Strip-HtmlComments -Text $unFencedText
+        $unFencedNoHtmlLines = [System.Collections.Generic.List[string]]::new()
+        foreach ($nhLine in ($unFencedNoHtmlText -split "`r?`n")) {
+            $unFencedNoHtmlLines.Add($nhLine)
+        }
         if ($unFencedText -match 'TODO_CONTRACT_[A-Za-z0-9_\p{L}]+') {
             throw "UNRESOLVED_CONTRACT_PLACEHOLDER: Found unresolved TODO_CONTRACT_* placeholder in $FilePath"
         }
-        # 校验三张核心结构化契约表格均至少拥有一行非代码块围栏内的正式编号记录（STM-xx / INV-xx / PFS-xx，支持粗体/反引号）
-        if ($unFencedText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?STM-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
+        # 校验三张核心结构化契约表格均至少拥有一行非代码块围栏且非 HTML 注释内的正式编号记录（STM-xx / INV-xx / PFS-xx，支持粗体/反引号）
+        if ($unFencedNoHtmlText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?STM-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
             throw "MISSING_STATE_TRANSITION_MATRIX_ROW: Structured contract must contain at least one '| STM-01 | ... |' table row outside fenced code blocks in $FilePath"
         }
-        if ($unFencedText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?INV-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
+        if ($unFencedNoHtmlText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?INV-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
             throw "MISSING_CONSERVATION_INVARIANT_ROW: Structured contract must contain at least one '| INV-01 | ... |' table row outside fenced code blocks in $FilePath"
         }
-        if ($unFencedText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?PFS-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
+        if ($unFencedNoHtmlText -notmatch '(?m)^\s*\|\s*(?:[*_~`]+\s*)?PFS-\d+(?:\s*[*_~`]+)?(?:\s+[^|\r\n]+)?\s*\|') {
             throw "MISSING_PERSISTENCE_SEMANTICS_ROW: Structured contract must contain at least one '| PFS-01 | ... |' table row outside fenced code blocks in $FilePath"
         }
-        $clientSyncVerified = Assert-ValidPfsClientSyncContract -UnfencedLines $unFencedLines -FilePath $FilePath -MustRequireSyncColumn $mustRequireClientSync
+        $clientSyncVerified = Assert-ValidPfsClientSyncContract -UnfencedLines $unFencedNoHtmlLines -FilePath $FilePath -MustRequireSyncColumn $mustRequireClientSync
     }
 
     return [pscustomobject]@{

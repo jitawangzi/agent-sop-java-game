@@ -247,12 +247,20 @@ function Assert-JvmTestEvidence {
                     if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $expanded)) {
                         throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$expanded' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
                     }
+                    $skippedCases = @($cases | Where-Object { $_.Skipped })
+                    if ($skippedCases.Count -gt 0 -and (Test-JvmSelectorTokenMatched -ExecutedCases $skippedCases -Token $expanded)) {
+                        throw "JAVA_TESTS_SKIPPED: 测试选择器 '$expanded' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
+                    }
                 }
                 continue
             }
             if ($token.Contains('+')) { continue }
             if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $token)) {
                 throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
+            }
+            $skippedCases = @($cases | Where-Object { $_.Skipped })
+            if ($skippedCases.Count -gt 0 -and (Test-JvmSelectorTokenMatched -ExecutedCases $skippedCases -Token $token)) {
+                throw "JAVA_TESTS_SKIPPED: 测试选择器 '$token' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
             }
         }
     }
@@ -273,7 +281,7 @@ function Assert-JvmTestEvidence {
         }
         $nonSkippedCount = @($matched | Where-Object { -not $_.Skipped }).Count
         $skippedCount = @($matched | Where-Object { $_.Skipped }).Count
-        if ($nonSkippedCount -eq 0 -or ($parts.Count -eq 2 -and $skippedCount -gt 0)) {
+        if ($nonSkippedCount -eq 0 -or $skippedCount -gt 0) {
             throw "JAVA_EXPECTED_TEST_SKIPPED: $expected"
         }
     }

@@ -127,19 +127,54 @@ function Save-SeedCorpus([string]$Path, [pscustomobject]$Corpus) {
     [IO.File]::WriteAllBytes($Path, $utf8NoBom.GetBytes($json))
 }
 
-function Add-FailureSeedToCorpus([pscustomobject]$Corpus, [string]$SuiteName, [string]$TestClassName, [long]$FailedSeed, [string]$Summary) {
+function Add-FailureSeedToCorpus(
+    [pscustomobject]$Corpus,
+    [string]$SuiteName,
+    [string]$TestClassName,
+    [long]$FailedSeed,
+    [string]$Summary,
+    [int]$Tries = 1,
+    [int]$RecordedMaxSteps = 40,
+    [Nullable[long]]$ExactFailingTrialSeed = $null
+) {
+    $effectiveTries = if ($Tries -ge 1) { $Tries } else { 1 }
     foreach ($existing in $Corpus.seeds) {
-        if ([string]$existing.suite -eq $SuiteName -and [string]$existing.testClass -eq $TestClassName -and [long]$existing.seed -eq $FailedSeed) {
+        $sameSeed = ([string]$existing.suite -eq $SuiteName -and [string]$existing.testClass -eq $TestClassName -and [long]$existing.seed -eq $FailedSeed)
+        if ($sameSeed) {
+            if ($null -ne $ExactFailingTrialSeed -and ($null -eq $existing.PSObject.Properties['failingTrialSeed'] -or $null -eq $existing.failingTrialSeed)) {
+                $existing | Add-Member -NotePropertyName 'failingTrialSeed' -NotePropertyValue ([long]$ExactFailingTrialSeed) -Force
+            }
+            if ($null -eq $existing.PSObject.Properties['tries'] -or [int]$existing.tries -lt $effectiveTries) {
+                $existing | Add-Member -NotePropertyName 'tries' -NotePropertyValue $effectiveTries -Force
+            }
             return
         }
     }
-    $Corpus.seeds.Add([ordered]@{
+    $entry = [ordered]@{
         suite        = $SuiteName
         testClass    = $TestClassName
         seed         = $FailedSeed
+        tries        = $effectiveTries
+        maxSteps     = $RecordedMaxSteps
         recordedUtc  = [DateTimeOffset]::UtcNow.ToString('o')
         summary      = $Summary
-    })
+    }
+    if ($null -ne $ExactFailingTrialSeed) {
+        $entry['failingTrialSeed'] = [long]$ExactFailingTrialSeed
+    }
+    $Corpus.seeds.Add($entry)
+}
+
+function Try-ExtractFailingTrialSeed([string]$OutputText) {
+    if ([string]::IsNullOrWhiteSpace($OutputText)) { return $null }
+    $m = [regex]::Match($OutputText, 'failingTrialSeed\s*=\s*(-?\d+)')
+    if ($m.Success) {
+        $parsed = 0L
+        if ([long]::TryParse($m.Groups[1].Value, [ref]$parsed)) {
+            return [Nullable[long]]$parsed
+        }
+    }
+    return $null
 }
 
 $corpus = Read-SeedCorpus -Path $effectiveCorpusPath
@@ -165,24 +200,40 @@ try {
     $failedBatches = [System.Collections.Generic.List[string]]::new()
     $executedBatches = 0
 
-    # 1. 优先重放历史归档的失败种子，确保回归零复发
+    # 1. 优先重放历史归档的失败种子，确保回归零复发（若已记录精确 failingTrialSeed 则单次重放；否则按归档批次 tries 完整重放防第 k>=2 次命中假绿）
     foreach ($archived in @($corpus.seeds)) {
         $archSuite = [string]$archived.suite
         $archClass = [string]$archived.testClass
         $archSeed = [long]$archived.seed
         if ($Suite -ne 'all' -and $archSuite -ne $Suite) { continue }
+
+        $hasExactTrialSeed = ($null -ne $archived.PSObject.Properties['failingTrialSeed'] -and $null -ne $archived.failingTrialSeed)
+        $replaySeed = if ($hasExactTrialSeed) { [long]$archived.failingTrialSeed } else { $archSeed }
+        $replayTries = if ($hasExactTrialSeed) {
+            1
+        } elseif ($null -ne $archived.PSObject.Properties['tries'] -and $null -ne $archived.tries -and [int]$archived.tries -ge 1) {
+            [int]$archived.tries
+        } else {
+            $BatchSize
+        }
+        $replayMaxSteps = if ($null -ne $archived.PSObject.Properties['maxSteps'] -and $null -ne $archived.maxSteps -and [int]$archived.maxSteps -ge 1) {
+            [int]$archived.maxSteps
+        } else {
+            $MaxSteps
+        }
+
         $replayExtra = @(
-            "-Dstateful.pbt.seed=$archSeed",
-            "-Dpbt.seed=$archSeed",
-            "-Ddst.replay.seed=$archSeed",
-            "-Ddst.seed=$archSeed",
-            "-Dexploit.gate.seed=$archSeed",
-            "-Dstateful.pbt.tries=1",
-            "-Dstateful.pbt.maxSteps=$MaxSteps"
+            "-Dstateful.pbt.seed=$replaySeed",
+            "-Dpbt.seed=$replaySeed",
+            "-Ddst.replay.seed=$replaySeed",
+            "-Ddst.seed=$replaySeed",
+            "-Dexploit.gate.seed=$replaySeed",
+            "-Dstateful.pbt.tries=$replayTries",
+            "-Dstateful.pbt.maxSteps=$replayMaxSteps"
         )
         $replayParams = @{ Test = $archClass; ExtraArgs = $replayExtra }
         if (-not [string]::IsNullOrWhiteSpace($Project)) { $replayParams['Project'] = $Project.Trim() }
-        Write-Host "[nightly-fuzz] 重放归档种子: suite=$archSuite class=$archClass seed=$archSeed"
+        Write-Host "[nightly-fuzz] 重放归档种子: suite=$archSuite class=$archClass seed=$replaySeed tries=$replayTries"
         $global:LASTEXITCODE = 0
         $rc = 0
         try {
@@ -194,7 +245,7 @@ try {
         }
         $executedBatches++
         if ($rc -ne 0) {
-            $failedBatches.Add("REPLAY:${archSuite}:${archClass}:seed=${archSeed}")
+            $failedBatches.Add("REPLAY:${archSuite}:${archClass}:seed=${replaySeed}")
             if ($StopOnFirstFailure.IsPresent) { break }
         }
     }
@@ -223,19 +274,25 @@ try {
                 $global:LASTEXITCODE = 0
                 $rc = 0
                 $errDetail = ''
+                $capturedOut = ''
                 try {
-                    & $effectiveRunner @invokeParams
+                    $capturedOut = (& $effectiveRunner @invokeParams 2>&1 | Out-String)
+                    if (-not [string]::IsNullOrWhiteSpace($capturedOut)) {
+                        Write-Host $capturedOut.TrimEnd()
+                    }
                     $rc = if ($null -eq $LASTEXITCODE) { 0 } else { $LASTEXITCODE }
                 } catch {
                     $errDetail = $_.Exception.Message
+                    $capturedOut = $errDetail
                     Write-Host "[nightly-fuzz] 批次执行抛出异常: $errDetail"
                     $rc = 1
                 }
                 $executedBatches++
                 if ($rc -ne 0) {
+                    $exactTrialSeed = Try-ExtractFailingTrialSeed -OutputText $capturedOut
                     $failedBatches.Add("BATCH:$($t.Name):$($t.TestClass):seed=$batchSeed")
                     $sum = if ([string]::IsNullOrWhiteSpace($errDetail)) { "exitCode=$rc batch=$($b + 1)/$batchCount tries=$triesForBatch" } else { "exitCode=$rc batch=$($b + 1)/$batchCount tries=$triesForBatch error=$errDetail" }
-                    Add-FailureSeedToCorpus -Corpus $corpus -SuiteName $t.Name -TestClassName $t.TestClass -FailedSeed $batchSeed -Summary $sum
+                    Add-FailureSeedToCorpus -Corpus $corpus -SuiteName $t.Name -TestClassName $t.TestClass -FailedSeed $batchSeed -Summary $sum -Tries $triesForBatch -RecordedMaxSteps $MaxSteps -ExactFailingTrialSeed $exactTrialSeed
                     Save-SeedCorpus -Path $effectiveCorpusPath -Corpus $corpus
                     if ($StopOnFirstFailure.IsPresent) { break }
                 }

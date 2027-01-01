@@ -113,7 +113,84 @@ exit 0
     $nfPassOut = (& pwsh -NoProfile -File $nightlyFuzz -Suite stateful-pbt -StatefulTestClass DemoPbt -BaseSeed 2000 -TotalSeeds 200 -BatchSize 100 -SeedCorpusPath $corpusFile -RunnerScript $okLogRunner -SkipCompile 2>&1) | Out-String
     Assert-Check ($LASTEXITCODE -eq 0 -and $nfPassOut -match 'NIGHTLY_FUZZ_PASS: batches=3 totalSeeds=200 baseSeed=2000 archivedSeeds=1') "Nightly fuzz must replay 1 archived seed + 2 new batches: $nfPassOut"
     $replayLines = @(Get-Content -LiteralPath $replayLog)
-    Assert-Check ($replayLines.Count -eq 3 -and $replayLines[0] -match '-Dstateful\.pbt\.seed=1100\b') "First execution must replay archived seed 1100: $($replayLines -join '; ')"
+    Assert-Check ($replayLines.Count -eq 3 -and $replayLines[0] -match '-Dstateful\.pbt\.seed=1100\b' -and $replayLines[0] -match '-Dstateful\.pbt\.tries=100\b') "First execution must replay archived batch seed 1100 with archived tries=100 (not tries=1): $($replayLines -join '; ')"
+
+    # 6. Round 2 上游回传回归（D5-HIGH-05/06/08/09 + D5-MED-04/05）：
+    # 6.1 check-design-contract 剥离 HTML 注释、拦截未闭合围栏与空行断表孤立 PFS 行
+    $htmlHiddenContract = Join-Path $tempRoot 'html_hidden_06.md'
+    $htmlHiddenBody = @'
+# Commented Tables
+<!-- mutation-target: {"targetClasses":["com.example.demo.DemoShopHandler"],"testClasses":["com.example.demo.DemoShopTest"],"minMutationScore":0.85,"enforceZeroCriticalSurvivors":true} -->
+<!--
+| STM-01 | INIT | Buy | ok | DONE | 0 | BR-01 |
+| INV-01 | asset | d==0 | assert | FATAL |
+| PFS-01 | Mod | snap | 00:00 | lazy | rollback | Response | codec |
+-->
+'@
+    [IO.File]::WriteAllBytes($htmlHiddenContract, $utf8NoBom.GetBytes(($htmlHiddenBody -replace "`r`n", "`n") + "`n"))
+    $htmlOut = (& pwsh -NoProfile -File $checkContract -ContractPath $htmlHiddenContract -HostRoot $tempRoot -StrictStructuredTables 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $htmlOut -match 'MISSING_STATE_TRANSITION_MATRIX_ROW') "HTML-commented STM/INV/PFS rows must not pass check-design-contract: $htmlOut"
+
+    $orphanPfsContract = Join-Path $tempRoot 'orphan_pfs_06.md'
+    $orphanPfsBody = $validBody + "`n`n| ``PFS-02`` | OrphanMod | 主表快照 | 00:00 | 无 | 无 | ``无`` | Codec |"
+    [IO.File]::WriteAllBytes($orphanPfsContract, $utf8NoBom.GetBytes(($orphanPfsBody -replace "`r`n", "`n") + "`n"))
+    $orphanPfsOut = (& pwsh -NoProfile -File $checkContract -ContractPath $orphanPfsContract -HostRoot $tempRoot -StrictStructuredTables -RequireClientSyncContract 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $orphanPfsOut -match 'INVALID_PFS_CLIENT_SYNC_CELL') "Blank-line detached orphan PFS row must fail: $orphanPfsOut"
+
+    # 6.2 check-quint-spec 校验 all { true } 空壳、.type 成员访问不截断、-MaxSteps<=0 拒绝
+    $allTrueQnt = Join-Path $tempRoot 'all_true.qnt'
+    $allTrueBody = $goodQntBody -replace 'balanceA \+ balanceB == 100', 'all { true }'
+    [IO.File]::WriteAllBytes($allTrueQnt, $utf8NoBom.GetBytes(($allTrueBody -replace "`r`n", "`n") + "`n"))
+    $allTrueOut = (& pwsh -NoProfile -File $checkQuint -SpecPath $allTrueQnt 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $allTrueOut -match 'QUINT_TRIVIAL_INVARIANT') "all { true } must be caught as trivial Quint invariant: $allTrueOut"
+
+    $memberQnt = Join-Path $tempRoot 'member_type.qnt'
+    $memberBody = $goodQntBody -replace 'balanceA \+ balanceB == 100', 'balanceA.type == 0 and balanceB >= 0'
+    [IO.File]::WriteAllBytes($memberQnt, $utf8NoBom.GetBytes(($memberBody -replace "`r`n", "`n") + "`n"))
+    $memberOut = (& pwsh -NoProfile -File $checkQuint -SpecPath $memberQnt 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -eq 0 -and $memberOut -match 'QUINT_CHECK_PASS') "Member access .type in Quint invariant must not truncate expression: $memberOut"
+
+    $badStepsOut = (& pwsh -NoProfile -File $checkQuint -SpecPath $goodQnt -MaxSteps 0 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $badStepsOut -match 'QUINT_INVALID_MAX_STEPS') "-MaxSteps <= 0 must fail-closed: $badStepsOut"
+
+    # 6.3 run-t4-zero-bug-gate 调无 -HostRoot 参数的宿主 check-quint-spec 不崩溃，且 dst-target+quint-spec 同在时传 -SkipQuint
+    $hostMockDir = Join-Path $tempRoot 'host-mock-gates'
+    New-Item -ItemType Directory -Path $hostMockDir -Force | Out-Null
+    $t4Log = Join-Path $tempRoot 't4-host-calls.log'
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'run-arch-guard.ps1'), $utf8NoBom.GetBytes("param([switch]`$SkipCompile)`nexit 0`n"))
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'run-mutation-gate.ps1'), $utf8NoBom.GetBytes("param([Parameter(ValueFromRemainingArguments=`$true)][object[]]`$Rest)`nexit 0`n"))
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'run-stateful-pbt.ps1'), $utf8NoBom.GetBytes("param([Parameter(ValueFromRemainingArguments=`$true)][object[]]`$Rest)`nexit 0`n"))
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'run-exploit-gate.ps1'), $utf8NoBom.GetBytes("param([Parameter(ValueFromRemainingArguments=`$true)][object[]]`$Rest)`nexit 0`n"))
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'run-dst-gate.ps1'), $utf8NoBom.GetBytes("param([string]`$Feature='',[string]`$ContractPath='',[switch]`$SkipCompile,[switch]`$SkipQuint,[switch]`$RequireCli)`nAdd-Content -LiteralPath '$t4Log' -Value (`"DST:SkipQuint=`" + `$SkipQuint.IsPresent)`nexit 0`n"))
+    # 故意不声明 -HostRoot 参数（严格 CmdletBinding）模拟旧宿主 check-quint-spec.ps1
+    [IO.File]::WriteAllBytes((Join-Path $hostMockDir 'check-quint-spec.ps1'), $utf8NoBom.GetBytes("[CmdletBinding()]`nparam([string]`$ContractPath='',[switch]`$RequireCli)`nAdd-Content -LiteralPath '$t4Log' -Value 'QUINT:OK'`nexit 0`n"))
+
+    $dstQuintContract = Join-Path $tempRoot 'dst_quint_06.md'
+    $dstQuintBody = ($validBody -replace '# Demo T4 Contract', "# Dst Quint Contract`n<!-- dst-target: {`"suiteClass`":`"com.example.demo.DemoDstTest`",`"defaultSeeds`":10,`"crossRpcSeeds`":5,`"lincheckTargetClasses`":[`"com.example.demo.Mailbox`"],`"replayProperty`":`"dst.seed`"} -->`n<!-- quint-spec: {`"specFiles`":[`"good.qnt`"],`"invariants`":[`"InvTotalConserved`"]} -->")
+    [IO.File]::WriteAllBytes($dstQuintContract, $utf8NoBom.GetBytes(($dstQuintBody -replace "`r`n", "`n") + "`n"))
+    $t4HostOut = (& pwsh -NoProfile -File $t4Gate -ContractPath $dstQuintContract -HostRoot $tempRoot -SkipCompile -ScriptsDir $hostMockDir 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -eq 0 -and $t4HostOut -match 'T4_ZERO_BUG_GATE_PASS:.*gates=arch-guard,mutation-gate,stateful-pbt,dst-gate,quint-spec,exploit-gate') "L2 T4 gate must invoke host check-quint-spec without -HostRoot crash and pass -SkipQuint: $t4HostOut"
+    $t4Lines = @(Get-Content -LiteralPath $t4Log)
+    Assert-Check (($t4Lines -contains 'DST:SkipQuint=True') -and ($t4Lines -contains 'QUINT:OK')) "L2 T4 gate must pass -SkipQuint to run-dst-gate and invoke check-quint-spec once: $($t4Lines -join '; ')"
+
+    # 6.4 run-nightly-fuzzing 提取精确 failingTrialSeed 时按 tries=1 重放精确种子
+    $exactCorpus = Join-Path $tempRoot 'exact-seed-corpus.json'
+    $exactFailRunner = Join-Path $tempRoot 'mock-fuzz-exact-fail.ps1'
+    $exactFailCode = @'
+param([string]$Project='',[string]$Test='',[string]$ExpectedTestsFile='',[string[]]$ExtraArgs=@())
+Write-Output '[STATEFUL_PBT_FAIL] failingTrialSeed=987654321'
+exit 1
+'@
+    [IO.File]::WriteAllBytes($exactFailRunner, $utf8NoBom.GetBytes(($exactFailCode -replace "`r`n", "`n") + "`n"))
+    $exactFailOut = (& pwsh -NoProfile -File $nightlyFuzz -Suite stateful-pbt -StatefulTestClass DemoPbt -BaseSeed 5000 -TotalSeeds 50 -BatchSize 50 -SeedCorpusPath $exactCorpus -RunnerScript $exactFailRunner -SkipCompile 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -ne 0 -and $exactFailOut -match 'NIGHTLY_FUZZ_FAILED') "Exact failingTrialSeed capture test expects failure"
+    $exactLog = Join-Path $tempRoot 'exact-replay.log'
+    $exactOkRunner = Join-Path $tempRoot 'mock-fuzz-exact-ok.ps1'
+    [IO.File]::WriteAllBytes($exactOkRunner, $utf8NoBom.GetBytes("param([string]`$Project='',[string]`$Test='',[string]`$ExpectedTestsFile='',[string[]]`$ExtraArgs=@())`nAdd-Content -LiteralPath '$exactLog' -Value (`$ExtraArgs -join ' ')`nexit 0`n"))
+    $exactPassOut = (& pwsh -NoProfile -File $nightlyFuzz -Suite stateful-pbt -StatefulTestClass DemoPbt -BaseSeed 6000 -TotalSeeds 10 -BatchSize 10 -SeedCorpusPath $exactCorpus -RunnerScript $exactOkRunner -SkipCompile 2>&1) | Out-String
+    Assert-Check ($LASTEXITCODE -eq 0 -and $exactPassOut -match 'NIGHTLY_FUZZ_PASS:') "Exact failingTrialSeed replay should pass: $exactPassOut"
+    $exactLines = @(Get-Content -LiteralPath $exactLog)
+    Assert-Check ($exactLines[0] -match '-Dstateful\.pbt\.seed=987654321\b' -and $exactLines[0] -match '-Dstateful\.pbt\.tries=1\b') "When failingTrialSeed is captured, replay must use exact failingTrialSeed with tries=1: $($exactLines[0])"
 
     # 生产环境变量 Fail-Closed 拦截校验
     $savedRunMode = $env:SERVER_RUN_MODE

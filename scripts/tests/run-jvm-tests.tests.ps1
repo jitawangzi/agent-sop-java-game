@@ -310,6 +310,8 @@ try {
 
     $skippedXml = Write-XmlFixture '<testsuite tests="2" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required"><skipped/></testcase><testcase classname="example.Target" name="other"/></testsuite>'
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -ExpectedTests @('example.Target#required') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects skipped expected method'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects partially skipped class-level expected target (D5-HIGH-04)'
+    Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($skippedXml) -RequestedTestSelector 'example.Target' } 'JAVA_TESTS_SKIPPED' 'jvm-test-evidence rejects partially skipped class-level -Test selector (D5-HIGH-04)'
 
     $allSkippedXml = Write-XmlFixture '<testsuite tests="1" skipped="1" failures="0" errors="0"><testcase classname="example.Target" name="required"><skipped/></testcase></testsuite>'
     Assert-ThrowsCode { Assert-JvmTestEvidence -ReportFiles @($allSkippedXml, $otherXml) -ExpectedTests @('example.Target') } 'JAVA_EXPECTED_TEST_SKIPPED' 'jvm-test-evidence rejects all-skipped expected class'
