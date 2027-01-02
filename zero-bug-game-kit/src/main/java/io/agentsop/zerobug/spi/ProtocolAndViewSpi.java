@@ -34,6 +34,35 @@ public interface ProtocolAndViewSpi<TView> {
 	List<ProtocolDispatchResult> sendProtocolConcurrent(long entityId, int msgId, Message request, int concurrency);
 
 	/**
+	 * 声明当前宿主协议适配器是否支持跨不同实体的真并发批量齐发（用于 EXP-05 跨玩家共享实体 TOCTOU 探测）。
+	 *
+	 * @return {@code true} 表示已覆写 {@link #sendProtocolConcurrentAcrossEntities(List, int, Message)}
+	 */
+	default boolean supportsCrossEntityConcurrentDispatch() {
+		return false;
+	}
+
+	/**
+	 * 向多个不同实体发起同帧并发齐发请求并返回与 {@code entityIds} 顺序一一对应的分发结果。
+	 * <p>
+	 * 默认实现抛出 {@link UnsupportedOperationException}，仅要求需要跨玩家共享实体（公会/排行榜/跨服活动）
+	 * 并发探测的宿主按需覆写，对现有实现保持 100% 向后兼容。
+	 * </p>
+	 *
+	 * @param entityIds 参与并发齐射的目标实体 ID 列表（非空）
+	 * @param msgId 请求协议号
+	 * @param request 共享的不可变请求 Protobuf 消息
+	 * @return 与 {@code entityIds} 等长的协议分发结果列表
+	 */
+	default List<ProtocolDispatchResult> sendProtocolConcurrentAcrossEntities(
+			List<Long> entityIds,
+			int msgId,
+			Message request) {
+		throw new UnsupportedOperationException(
+				"CROSS_ENTITY_CONCURRENT_UNSUPPORTED: ProtocolAndViewSpi implementation does not support cross-entity concurrent dispatch");
+	}
+
+	/**
 	 * 触发断线重登语义（仅基于当前在线内存态构建全量视图，不经持久化冷反序列化）并提取全量视图 View B。
 	 *
 	 * @param entityId 目标实体 ID

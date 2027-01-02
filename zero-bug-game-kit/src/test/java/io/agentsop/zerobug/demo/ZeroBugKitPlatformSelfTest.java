@@ -773,6 +773,97 @@ public class ZeroBugKitPlatformSelfTest {
 				"Structurally equal array records must not produce false-positive EXP-08 mismatch");
 	}
 
+	@Test
+	void testCrossEntityConcurrentFloodSpiDefaultAndOverride() {
+		ExploitLedgerSnapshot empty = new ExploitLedgerSnapshot(Map.of(), Map.of(), 0L);
+		io.agentsop.zerobug.spi.ProtocolAndViewSpi<String> defaultSpi = new io.agentsop.zerobug.spi.ProtocolAndViewSpi<>() {
+			@Override
+			public ProtocolDispatchResult sendProtocol(long entityId, int msgId, com.google.protobuf.Message request) {
+				return new ProtocolDispatchResult(msgId, 0, null, List.of());
+			}
+
+			@Override
+			public List<ProtocolDispatchResult> sendProtocolConcurrent(long entityId, int msgId, com.google.protobuf.Message request, int concurrency) {
+				return List.of();
+			}
+
+			@Override
+			public String captureReloginFullView(long entityId) {
+				return "";
+			}
+
+			@Override
+			public String coldReloadAndCaptureFullView(long entityId) {
+				return "";
+			}
+
+			@Override
+			public void assertEntityInvariants(long entityId) {
+			}
+		};
+		Assertions.assertFalse(defaultSpi.supportsCrossEntityConcurrentDispatch());
+		ProtocolExploitFuzzer<String> defaultFuzzer = new ProtocolExploitFuzzer<>(
+				defaultSpi, new BlankDemoGameServer(), null, () -> empty, false);
+		Assertions.assertThrows(UnsupportedOperationException.class, () ->
+				defaultFuzzer.attackCrossEntityConcurrentFlood(
+						List.of(101L, 102L),
+						BlankDemoGameServer.MSG_BUY,
+						BlankDemoGameServer.buildBuyReq(1, 101, 1),
+						1_700_000_000_000L,
+						ExploitInvariantPredicate.boundedSuccessAndReward(1, "gold", 0L)));
+
+		java.util.Set<Long> invariantChecked = new java.util.LinkedHashSet<>();
+		io.agentsop.zerobug.spi.ProtocolAndViewSpi<String> crossSpi = new io.agentsop.zerobug.spi.ProtocolAndViewSpi<>() {
+			@Override
+			public ProtocolDispatchResult sendProtocol(long entityId, int msgId, com.google.protobuf.Message request) {
+				return new ProtocolDispatchResult(msgId, 0, null, List.of());
+			}
+
+			@Override
+			public List<ProtocolDispatchResult> sendProtocolConcurrent(long entityId, int msgId, com.google.protobuf.Message request, int concurrency) {
+				return List.of();
+			}
+
+			@Override
+			public boolean supportsCrossEntityConcurrentDispatch() {
+				return true;
+			}
+
+			@Override
+			public List<ProtocolDispatchResult> sendProtocolConcurrentAcrossEntities(List<Long> entityIds, int msgId, com.google.protobuf.Message request) {
+				return List.of(
+						new ProtocolDispatchResult(msgId, 0, null, List.of()),
+						new ProtocolDispatchResult(msgId, 0, null, List.of()));
+			}
+
+			@Override
+			public String captureReloginFullView(long entityId) {
+				return "";
+			}
+
+			@Override
+			public String coldReloadAndCaptureFullView(long entityId) {
+				return "";
+			}
+
+			@Override
+			public void assertEntityInvariants(long entityId) {
+				invariantChecked.add(entityId);
+			}
+		};
+		Assertions.assertTrue(crossSpi.supportsCrossEntityConcurrentDispatch());
+		ProtocolExploitFuzzer<String> crossFuzzer = new ProtocolExploitFuzzer<>(
+				crossSpi, new BlankDemoGameServer(), null, () -> empty, false);
+		List<ExploitBreachReport> breaches = crossFuzzer.attackCrossEntityConcurrentFlood(
+				List.of(101L, 102L),
+				BlankDemoGameServer.MSG_BUY,
+				BlankDemoGameServer.buildBuyReq(1, 101, 1),
+				1_700_000_000_000L,
+				ExploitInvariantPredicate.boundedSuccessAndReward(1, "gold", 0L));
+		Assertions.assertEquals(1, breaches.size(), "Cross-entity double success over maxSuccess=1 must be caught as EXP-05 breach");
+		Assertions.assertEquals(java.util.Set.of(101L, 102L), invariantChecked, "All distinct entities must have invariants verified");
+	}
+
 	private static void restoreProp(String key, String value) {
 		if (value == null) {
 			System.clearProperty(key);
