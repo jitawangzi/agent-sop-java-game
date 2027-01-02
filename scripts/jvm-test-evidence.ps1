@@ -236,60 +236,75 @@ function Assert-JvmTestEvidence {
             $token = $rawToken.Trim()
             if ([string]::IsNullOrWhiteSpace($token)) { continue }
             if ($token.StartsWith('!')) { continue }
-            if ($token -match '[\*\?%]') {
-                $wildClass = $token
-                $wildMethod = ''
-                if ($token.Contains('#')) {
-                    $wParts = $token -split '#', 2
-                    $wildClass = $wParts[0].Trim()
-                    $wildMethod = $wParts[1].Trim()
-                }
-                $toWildRegex = {
-                    param([string]$pat)
-                    $esc = [regex]::Escape($pat)
-                    $esc = $esc -replace '\\\*', '.*' -replace '\\\?', '.' -replace '%', '.*'
-                    return '^' + $esc + '$'
-                }
-                $classRx = & $toWildRegex $wildClass
-                $methodRx = if ([string]::IsNullOrWhiteSpace($wildMethod)) { '' } else { & $toWildRegex $wildMethod }
-                $matchCase = {
-                    param($c)
+            $toWildRegex = {
+                param([string]$pat)
+                $esc = [regex]::Escape($pat)
+                $esc = $esc -replace '\\\*', '.*' -replace '\\\?', '.' -replace '%', '.*'
+                return '^' + $esc + '$'
+            }
+            $testWildMatch = {
+                param([object[]]$Pool, [string]$ClassPattern, [string]$MethodPattern)
+                $clsIsWild = ($ClassPattern -match '[\*\?%]')
+                $clsRx = if ($clsIsWild) { & $toWildRegex $ClassPattern } else { '' }
+                $hasMethod = -not [string]::IsNullOrWhiteSpace($MethodPattern)
+                $mIsWild = $hasMethod -and ($MethodPattern -match '[\*\?%]')
+                $mRx = if ($mIsWild) { & $toWildRegex $MethodPattern } else { '' }
+                foreach ($c in $Pool) {
                     $cls = [string]$c.Class
-                    $simpleCls = if ($cls.Contains('.')) { $cls.Substring($cls.LastIndexOf('.') + 1) } else { $cls }
-                    $clsOk = ($cls -cmatch $classRx) -or ($simpleCls -cmatch $classRx)
-                    if (-not $clsOk) { return $false }
-                    if ([string]::IsNullOrWhiteSpace($methodRx)) { return $true }
+                    $clsOk = if ($clsIsWild) {
+                        $simpleCls = if ($cls.Contains('.')) { $cls.Substring($cls.LastIndexOf('.') + 1) } else { $cls }
+                        $outerCls = if ($cls.Contains('$')) { $cls.Substring(0, $cls.IndexOf('$')) } else { $cls }
+                        $outerSimple = if ($outerCls.Contains('.')) { $outerCls.Substring($outerCls.LastIndexOf('.') + 1) } else { $outerCls }
+                        ($cls -cmatch $clsRx) -or ($simpleCls -cmatch $clsRx) -or ($outerCls -cmatch $clsRx) -or ($outerSimple -cmatch $clsRx)
+                    } else {
+                        Test-JvmClassNameMatch -ActualClass $cls -SelectorClass $ClassPattern
+                    }
+                    if (-not $clsOk) { continue }
+                    if (-not $hasMethod) { return $true }
                     $mName = [string]$c.Name
-                    $baseM = ($mName -replace '(\(.*|\[\d+\].*)$', '')
-                    return ($mName -cmatch $methodRx) -or ($baseM -cmatch $methodRx)
+                    $mOk = if ($mIsWild) {
+                        $baseM = ($mName -replace '(\(.*|\[\d+\].*)$', '')
+                        ($mName -cmatch $mRx) -or ($baseM -cmatch $mRx)
+                    } else {
+                        Test-JvmMethodNameMatch -ActualMethod $mName -SelectorMethod $MethodPattern
+                    }
+                    if ($mOk) { return $true }
                 }
-                $wildExec = @($executedCases | Where-Object { & $matchCase $_ })
-                if ($wildExec.Count -eq 0) {
+                return $false
+            }
+            if ($token.Contains('#')) {
+                $parts = $token -split '#', 2
+                $classPart = $parts[0].Trim()
+                $methodSpec = $parts[1].Trim()
+                $methodTokens = @($methodSpec -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $positiveMethodCount = 0
+                foreach ($m in $methodTokens) {
+                    if ($m.StartsWith('!')) { continue }
+                    $positiveMethodCount++
+                    $expanded = "$classPart#$m"
+                    if (-not (& $testWildMatch $executedCases $classPart $m)) {
+                        throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$expanded' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
+                    }
+                    if ($skippedCases.Count -gt 0 -and (& $testWildMatch $skippedCases $classPart $m)) {
+                        throw "JAVA_TESTS_SKIPPED: 测试选择器 '$expanded' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
+                    }
+                }
+                if ($positiveMethodCount -eq 0) {
+                    if (-not (& $testWildMatch $executedCases $classPart '')) {
+                        throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
+                    }
+                }
+                continue
+            }
+            if ($token -match '[\*\?%]') {
+                if (-not (& $testWildMatch $executedCases $token '')) {
                     throw "JAVA_TESTS_NOT_EXECUTED: 通配符测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
                 }
-                if ($skippedCases.Count -gt 0 -and (@($skippedCases | Where-Object { & $matchCase $_ }).Count -gt 0)) {
+                if ($skippedCases.Count -gt 0 -and (& $testWildMatch $skippedCases $token '')) {
                     throw "JAVA_TESTS_SKIPPED: 通配符测试选择器 '$token' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
                 }
                 continue
             }
-            if ($token.Contains('#') -and $token.Contains('+')) {
-                $parts = $token -split '#', 2
-                $classPart = $parts[0].Trim()
-                $methodSpec = $parts[1].Trim()
-                foreach ($methodToken in ($methodSpec -split '\+')) {
-                    $m = $methodToken.Trim()
-                    if ([string]::IsNullOrWhiteSpace($m) -or $m.StartsWith('!') -or $m -match '[\*\?%]') { continue }
-                    $expanded = "$classPart#$m"
-                    if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $expanded)) {
-                        throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$expanded' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
-                    }
-                    if ($skippedCases.Count -gt 0 -and (Test-JvmSelectorTokenMatched -ExecutedCases $skippedCases -Token $expanded)) {
-                        throw "JAVA_TESTS_SKIPPED: 测试选择器 '$expanded' 存在被跳过(@Disabled)用例，禁止部分跳过洗绿。"
-                    }
-                }
-                continue
-            }
-            if ($token.Contains('+')) { continue }
             if (-not (Test-JvmSelectorTokenMatched -ExecutedCases $executedCases -Token $token)) {
                 throw "JAVA_TESTS_NOT_EXECUTED: 测试选择器 '$token' 在本轮新报告中匹配 0 个实际执行用例，请检查类名或方法名拼写。"
             }

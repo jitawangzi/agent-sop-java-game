@@ -675,6 +675,9 @@ if ($tool -eq 'Maven') {
                 foreach ($methodName in ($methodSpec -split '\+')) {
                     $m = $methodName.Trim()
                     if ([string]::IsNullOrWhiteSpace($m)) { continue }
+                    if ($m.StartsWith('!')) {
+                        throw "GRADLE_EXCLUDE_SELECTOR_UNSUPPORTED: Gradle --tests does not support method-level negation selector '$token'. Use positive method patterns or configure exclude filters in build.gradle."
+                    }
                     $gradleTestFilters.Add("$classPart.$m")
                 }
             } else {

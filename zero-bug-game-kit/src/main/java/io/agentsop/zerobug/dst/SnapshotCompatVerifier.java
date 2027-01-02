@@ -65,6 +65,15 @@ public final class SnapshotCompatVerifier {
 				persistenceSpi.decodeAndVerifySnapshot(entityId, rawBytes);
 				verified.add(sample.getFileName().toString());
 			} catch (Throwable t) {
+				VirtualMachineError vme = QualityInvariantError.findVirtualMachineErrorInChain(t);
+				if (vme != null) {
+					throw vme;
+				}
+				if (t instanceof IllegalStateException ise && ise.getMessage() != null
+						&& (ise.getMessage().contains("HOST_GUARD_MODE_FORBIDDEN")
+								|| ise.getMessage().contains("PRODUCTION_MODE_FORBIDDEN"))) {
+					throw ise;
+				}
 				QualityInvariantError qie = QualityInvariantError.findInChain(t);
 				if (qie != null && CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN.equals(qie.getInvariantCode())) {
 					throw qie;

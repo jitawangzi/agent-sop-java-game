@@ -864,6 +864,54 @@ public class ZeroBugKitPlatformSelfTest {
 		Assertions.assertEquals(java.util.Set.of(101L, 102L), invariantChecked, "All distinct entities must have invariants verified");
 	}
 
+	@Test
+	void testRound4FixesExhaustiveRecoveryVmeSnapshotModeShrinkerAndTruncation(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+		// 1. D3-HIGH-02 / D4-HIGH-02: ExhaustiveFaultCampaign rethrows VirtualMachineError & QualityInvariantError from recoveryAndRetry verbatim
+		io.agentsop.zerobug.spi.PersistenceAndFaultSpi faultSpi = new io.agentsop.zerobug.spi.PersistenceAndFaultSpi() {
+			@Override public byte[] encodeSnapshot(long entityId) { return new byte[] { 1 }; }
+			@Override public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {}
+			@Override public int recordFaultCutPoints(Runnable scenario) { return 1; }
+			@Override public void runWithFaultAt(int cutPointIndex, String faultKind, Runnable scenario) {
+				throw new io.agentsop.zerobug.spi.InjectedCutPointFaultException(cutPointIndex, "CUT_" + cutPointIndex, faultKind);
+			}
+		};
+		io.agentsop.zerobug.dst.ExhaustiveFaultCampaign campaign = new io.agentsop.zerobug.dst.ExhaustiveFaultCampaign(faultSpi);
+		Assertions.assertThrows(StackOverflowError.class, () ->
+				campaign.runExhaustive(1L, 1L, "CRASH", pass -> {}, () -> {}, () -> { throw new StackOverflowError("synthetic-vme"); }, () -> {}));
+		io.agentsop.zerobug.core.QualityInvariantError innerInv = Assertions.assertThrows(io.agentsop.zerobug.core.QualityInvariantError.class, () ->
+				campaign.runExhaustive(1L, 1L, "CRASH", pass -> {}, () -> {}, () -> {
+					throw new io.agentsop.zerobug.core.QualityInvariantError("CUSTOM_REC_INV", 1L, "rec");
+				}, () -> {}));
+		Assertions.assertEquals("CUSTOM_REC_INV", innerInv.getInvariantCode());
+
+		// 2. D3-HIGH-02: SnapshotCompatVerifier rethrows HOST_GUARD_MODE_FORBIDDEN without wrapping as SNAPSHOT_BACKWARD_COMPAT_BROKEN
+		java.nio.file.Files.write(tmp.resolve("sample.bin"), new byte[] { 1, 2, 3 });
+		io.agentsop.zerobug.spi.PersistenceAndFaultSpi forbiddenSpi = new io.agentsop.zerobug.spi.PersistenceAndFaultSpi() {
+			@Override public byte[] encodeSnapshot(long entityId) { return new byte[0]; }
+			@Override public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {
+				throw new IllegalStateException("HOST_GUARD_MODE_FORBIDDEN: prod");
+			}
+			@Override public int recordFaultCutPoints(Runnable scenario) { return 0; }
+			@Override public void runWithFaultAt(int cutPointIndex, String faultKind, Runnable scenario) {}
+		};
+		IllegalStateException modeErr = Assertions.assertThrows(IllegalStateException.class, () ->
+				new io.agentsop.zerobug.dst.SnapshotCompatVerifier(forbiddenSpi).verifyCorpusDirectory(1L, tmp, ".bin"));
+		Assertions.assertTrue(modeErr.getMessage().contains("HOST_GUARD_MODE_FORBIDDEN"));
+
+		// 3. D3-LOW-03: noLossyCapTruncation scales expectedGrant by obs.successCount()
+		ExploitInvariantPredicate pred = ExploitInvariantPredicate.noLossyCapTruncation("gold", 10L, "item", 5L);
+		ExploitLedgerSnapshot before = new ExploitLedgerSnapshot(Map.of("gold", 100L, "item", 0L), Map.of(), 0L);
+		ExploitLedgerSnapshot after = new ExploitLedgerSnapshot(Map.of("gold", 80L, "item", 5L), Map.of(), 0L);
+		ExploitInvariantPredicate.ExploitObservation twoSuccessOneTruncated = new ExploitInvariantPredicate.ExploitObservation(
+				io.agentsop.zerobug.exploit.ExploitVector.EXP_05,
+				List.of(new ProtocolDispatchResult(1, 0, null, List.of()), new ProtocolDispatchResult(1, 0, null, List.of())),
+				before,
+				after,
+				after.deltaFrom(before));
+		Assertions.assertTrue(pred.evaluate(twoSuccessOneTruncated).isPresent(),
+				"2 successful calls delivering only 1x expectedGrant (5 < 10) must be flagged as lossy truncation");
+	}
+
 	private static void restoreProp(String key, String value) {
 		if (value == null) {
 			System.clearProperty(key);

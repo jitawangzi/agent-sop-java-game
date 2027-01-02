@@ -289,7 +289,7 @@ public final class SequenceShrinker {
 			stage4Evaluated.add(stage4Signature(materialize(initialActions, priorIndices)));
 		}
 		stage4Evaluated.add(stage4Signature(bestActions));
-		boolean stage4Shortened = false;
+		boolean stage4Changed = false;
 		for (int i = 0; i < bestActions.size() && evaluations < maxAttempts; i++) {
 			StatefulAction<S, M> initialAtPos = bestActions.get(i);
 			List<StatefulAction<S, M>> simplerCandidates = initialAtPos.shrinkCandidates();
@@ -312,18 +312,15 @@ public final class SequenceShrinker {
 				ReplayResult r = evaluator.evaluate(mutated);
 				evaluations++;
 				if (r.matchesFailureClass(initialFailure)) {
-					int prevSize = bestActions.size();
 					bestActions = trimToActualSteps(mutated, r);
 					stage4Evaluated.add(stage4Signature(bestActions));
 					bestFailure = r;
-					if (bestActions.size() < prevSize) {
-						stage4Shortened = true;
-					}
+					stage4Changed = true;
 				}
 			}
 		}
 
-		if (stage4Shortened && bestActions.size() > 1 && evaluations < maxAttempts) {
+		if (stage4Changed && bestActions.size() > 1 && evaluations < maxAttempts) {
 			boolean postImproved = true;
 			while (postImproved && bestActions.size() > 1 && evaluations < maxAttempts) {
 				postImproved = false;

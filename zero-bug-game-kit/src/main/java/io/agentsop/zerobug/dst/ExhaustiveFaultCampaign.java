@@ -83,7 +83,8 @@ public final class ExhaustiveFaultCampaign {
 				InjectedCutPointFaultException expectedFault = InjectedCutPointFaultException.findInChain(caught);
 				if (expectedFault != null) {
 					if (expectedFault.cutPointIndex() != k
-							|| (k - 1 < labels.size() && !cutLabel.equals(expectedFault.cutPointLabel()))) {
+							|| (k - 1 < labels.size() && !cutLabel.equals(expectedFault.cutPointLabel()))
+							|| !faultKind.equals(expectedFault.faultKind())) {
 						throw new QualityInvariantError(
 								CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
 								entityId,
@@ -124,6 +125,20 @@ public final class ExhaustiveFaultCampaign {
 			try {
 				recoveryAndRetry.run();
 			} catch (Throwable recoveryErr) {
+				VirtualMachineError vme = QualityInvariantError.findVirtualMachineErrorInChain(recoveryErr);
+				if (vme != null) {
+					throw vme;
+				}
+				QualityInvariantError.InvariantErrorInfo recInv = QualityInvariantError.findAnyInvariantInChain(recoveryErr);
+				if (recInv != null) {
+					if (recInv.original() instanceof Error err) {
+						throw err;
+					}
+					if (recInv.original() instanceof RuntimeException re) {
+						throw re;
+					}
+					throw new QualityInvariantError(recInv.invariantCode(), recInv.entityId(), recInv.contextSummary(), recInv.original());
+				}
 				log.error("穷举循环在第 {}/{} 切点恢复/重试阶段失败 label={} kind={}",
 						k, totalCutPoints, cutLabel, faultKind, recoveryErr);
 				throw new QualityInvariantError(
